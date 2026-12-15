@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The app's notched purple banner (templates/_nav.html, brand_mark) on the dark background. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="32"
+    android:viewportHeight="32">
+    <path android:fillColor="#0e0e10" android:pathData="M0,0h32v32H0z" />
+    <path android:fillColor="#8b2a9e" android:pathData="M4,8h24L19,16l9,8H4z" />
+</vector>

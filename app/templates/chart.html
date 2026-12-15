@@ -1,0 +1,187 @@
+{% extends "base.html" %}
+{% block title %}ICT chart · Algo Trading{% endblock %}
+{% import "_nav.html" as navm with context %}
+{# full-window workspace: no navbar or page header; the page links live in the chart toolbar #}
+{% block topnav %}{% endblock %}
+{% block page_header %}{% endblock %}
+{% block main_class %}tv-main{% endblock %}
+
+{% macro icon(name) -%}
+<svg class="tv-ico" viewBox="0 0 28 28" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
+  {%- if name == 'cursor' -%}<path d="M14 5v18M5 14h18"/><circle cx="14" cy="14" r="1.6" fill="currentColor"/>
+  {%- elif name == 'trend' -%}<path d="M6 22 22 6"/><circle cx="6" cy="22" r="2"/><circle cx="22" cy="6" r="2"/>
+  {%- elif name == 'hline' -%}<path d="M4 14h20"/><circle cx="14" cy="14" r="2"/>
+  {%- elif name == 'rect' -%}<rect x="6" y="8" width="16" height="12" rx="1"/><circle cx="6" cy="8" r="1.6" fill="currentColor"/><circle cx="22" cy="20" r="1.6" fill="currentColor"/>
+  {%- elif name == 'measure' -%}<path d="m5 19 14-14 4 4L9 23z"/><path d="m9 15 2 2m1-5 2 2m1-5 2 2"/>
+  {%- elif name == 'magnet' -%}<path d="M8 6v8a6 6 0 0 0 12 0V6h-4v8a2 2 0 0 1-4 0V6z"/><path d="M8 9h4m4 0h4"/>
+  {%- elif name == 'eye' -%}<path d="M3 14s4-7 11-7 11 7 11 7-4 7-11 7S3 14 3 14z"/><circle cx="14" cy="14" r="3"/>
+  {%- elif name == 'trash' -%}<path d="M7 9h14M11 9V6h6v3M9 9l1 13h8l1-13"/>
+  {%- elif name == 'fx' -%}<path d="M11 6c-2 0-3 1-3 3v12M6 12h6M14 12l7 9m0-9-7 9"/>
+  {%- elif name == 'replay' -%}<path d="M13 8 7 14l6 6M21 8l-6 6 6 6"/>
+  {%- elif name == 'camera' -%}<path d="M5 10h4l2-3h6l2 3h4v11H5z"/><circle cx="14" cy="15" r="3.5"/>
+  {%- elif name == 'full' -%}<path d="M6 11V6h5M17 6h5v5M22 17v5h-5M11 22H6v-5"/>
+  {%- elif name == 'fit' -%}<path d="M4 14h20M8 10l-4 4 4 4M20 10l4 4-4 4"/>
+  {%- elif name == 'panel' -%}<rect x="5" y="6" width="18" height="16" rx="1.5"/><path d="M17 6v16"/>
+  {%- elif name == 'search' -%}<circle cx="12" cy="12" r="6"/><path d="m17 17 5 5"/>
+  {%- elif name == 'chev' -%}<path d="m9 16 5-5 5 5"/>
+  {%- endif -%}
+</svg>
+{%- endmacro %}
+
+{% block content %}
+{% set names = layer_names %}
+<div class="tv-app{{ ' tv-embed' if embed }}" id="tv-app" data-symbol="{{ start_symbol }}" data-embed="{{ '1' if embed else '' }}" data-indices="{{ instruments|join(',') }}">
+  <header class="tv-top" role="toolbar" aria-label="Chart toolbar">
+    <a class="tv-home" href="{{ url_for('main.dashboard') }}" title="Algo Trading · Dashboard">{{ navm.brand_mark() }}<span class="sr-only">Algo Trading</span></a>
+    <nav class="tv-nav" aria-label="Main">{{ navm.page_links('nav-item-compact') }}</nav>
+    <span class="tv-sep"></span>
+    <div class="tv-pop-wrap">
+      <button class="tv-symbol" id="symbol-btn" aria-haspopup="listbox" aria-expanded="false">
+        {{ icon('search') }}
+        <span class="tv-symbol-text"><strong id="symbol-name">NIFTY</strong><small id="symbol-kind">Index · click to change</small></span>
+      </button>
+      <div class="tv-pop tv-pop-symbols" id="symbol-pop" hidden>
+        <input type="search" id="symbol-search" placeholder="Search index or NSE stock" autocomplete="off" spellcheck="false">
+        <ul role="listbox" id="symbol-list">
+          {% for s in instruments %}<li role="option" data-symbol="{{ s }}" tabindex="0"><strong>{{ s }}</strong><span>{{ 'BSE' if s == 'SENSEX' else 'NSE' }} index</span></li>{% endfor %}
+        </ul>
+        <ul role="listbox" id="symbol-stocks" aria-label="NSE stocks"></ul>
+        <p class="tv-pop-note" id="symbol-note">Type a stock symbol or company name.</p>
+      </div>
+    </div>
+
+    <span class="tv-sep"></span>
+    <div class="tv-tfs" role="group" aria-label="Timeframe">
+      {% for tf, v in timeframes.items() %}
+        <button class="tv-tf" data-tf="{{ tf }}" data-sessions="{{ v.sessions }}" data-max="{{ v.max }}"
+                title="{{ tf }} candles · key levels from {{ v.htf }}">{{ tf }}</button>
+      {% endfor %}
+    </div>
+
+    <span class="tv-sep"></span>
+    <div class="tv-pop-wrap">
+      <button class="tv-btn" id="layers-btn" aria-expanded="false">{{ icon('fx') }}<span>ICT layers</span></button>
+      <div class="tv-pop tv-pop-layers" id="layers-pop" hidden>
+        {% for group, items in layer_groups %}
+          <div class="tv-pop-group">{{ group }}</div>
+          {% for layer, name in items %}
+            <label class="tv-check"><input type="checkbox" data-layer="{{ layer }}"><span class="swatch" data-swatch="{{ layer }}" aria-hidden="true"></span>{{ name }}<em data-count="{{ layer }}"></em></label>
+          {% endfor %}
+        {% endfor %}
+        <label class="tv-check tv-check-sep"><input type="checkbox" id="show-spent"> Show invalidated / spent zones</label>
+        <button class="tv-btn" id="layers-default" type="button">Reset to default layers</button>
+      </div>
+    </div>
+
+    <span class="tv-sep"></span>
+    <button class="tv-btn" id="live-btn" title="Live data for today (updates every 15 s in market hours)"><span class="tv-live-dot"></span><span>Live</span></button>
+    <div class="tv-pop-wrap">
+      <button class="tv-btn" id="hist-btn" aria-expanded="false" title="Historical sessions up to a date">{{ icon('replay') }}<span>History</span></button>
+      <div class="tv-pop tv-pop-hist" id="hist-pop" hidden>
+        <label>Up to <input type="date" id="end"></label>
+        <label>Sessions <input type="number" id="sessions" min="1" max="260" step="1"></label>
+        <button class="tv-btn tv-btn-primary" id="hist-load">Load</button>
+      </div>
+    </div>
+
+    <span class="tv-spacer"></span>
+    <button class="tv-ibtn" id="fit-btn" title="Fit all data (Alt+R)">{{ icon('fit') }}</button>
+    {{ navm.theme_toggle('tv-ibtn') }}
+    <button class="tv-ibtn" id="shot-btn" title="Download a screenshot (PNG)">{{ icon('camera') }}</button>
+    <button class="tv-ibtn" id="full-btn" title="Fullscreen">{{ icon('full') }}</button>
+    <button class="tv-ibtn" id="panel-btn" title="Show / hide the models panel">{{ icon('panel') }}</button>
+  </header>
+
+  <aside class="tv-tools" role="toolbar" aria-label="Drawing tools" aria-orientation="vertical">
+    <button class="tv-tool" data-tool="cursor" title="Cursor (Esc)">{{ icon('cursor') }}</button>
+    <button class="tv-tool" data-tool="trend" title="Trend line (Alt+T)">{{ icon('trend') }}</button>
+    <button class="tv-tool" data-tool="hline" title="Horizontal line (Alt+H)">{{ icon('hline') }}</button>
+    <button class="tv-tool" data-tool="rect" title="Rectangle (Alt+B)">{{ icon('rect') }}</button>
+    <button class="tv-tool" data-tool="measure" title="Measure price / time (Alt+M)">{{ icon('measure') }}</button>
+    <span class="tv-tool-sep"></span>
+    <button class="tv-tool tv-toggle" id="magnet-btn" title="Magnet: snap to candle open/high/low/close">{{ icon('magnet') }}</button>
+    <button class="tv-tool tv-toggle" id="hide-btn" title="Hide drawings">{{ icon('eye') }}</button>
+    <button class="tv-tool" id="clear-btn" title="Remove all drawings on this symbol">{{ icon('trash') }}</button>
+  </aside>
+
+  <section class="tv-chart-area">
+    <div id="ict-chart" class="tv-chart" role="img"
+         aria-label="Candlestick chart with ICT zones; the models panel lists every Market Maker setup."></div>
+
+    <div class="tv-legend" id="legend">
+      <div class="tv-legend-head">
+        <span class="tv-legend-sym" id="lg-sym">NIFTY · 5m</span>
+        <span class="tv-legend-badge" id="lg-badge" title="Data state">—</span>
+        <span class="tv-legend-ohlc" id="lg-ohlc"></span>
+      </div>
+      <div class="tv-legend-layers" id="lg-layers">
+        {% for layer in layers %}
+          <div class="tv-legend-layer" data-layer="{{ layer }}">
+            <span class="swatch" data-swatch="{{ layer }}" aria-hidden="true"></span>
+            <span class="tv-legend-name">{{ names[layer] }}</span>
+            <span class="tv-legend-count" data-count="{{ layer }}"></span>
+            <button class="tv-eye" data-layer="{{ layer }}" title="Show / hide {{ names[layer] }}" aria-pressed="true">{{ icon('eye') }}</button>
+          </div>
+        {% endfor %}
+      </div>
+      <button class="tv-legend-collapse" id="lg-collapse" title="Collapse legend" aria-expanded="true">{{ icon('chev') }}</button>
+    </div>
+
+    <div class="tv-draw-bar" id="draw-bar" hidden role="toolbar" aria-label="Selected drawing">
+      <span class="tv-grip" aria-hidden="true">⋮⋮</span>
+      <span class="tv-colors" id="draw-colors"></span>
+      <button class="tv-ibtn" id="draw-delete" title="Delete drawing (Del)">{{ icon('trash') }}</button>
+    </div>
+    <div class="tv-hint" id="tool-hint" hidden></div>
+  </section>
+
+  <aside class="tv-panel" id="panel" aria-label="Side panel">
+    <div class="tv-tabs" role="tablist">
+      <button role="tab" class="tv-tab active" data-tab="models" aria-selected="true">Setups <em id="mm-count">0</em></button>
+      <button role="tab" class="tv-tab" data-tab="guide" aria-selected="false">Guide</button>
+    </div>
+    <div class="tv-tabpanel" id="tab-models">
+      <p class="tv-panel-note">Obsidian setups (TI) and, when that layer is on, Market Maker models (HTF key-level tap → LTF entry → failed-swing target). Click one to jump to it.</p>
+      <ol class="tv-models" id="mm-list"><li class="tv-empty">Loading…</li></ol>
+    </div>
+    <div class="tv-tabpanel" id="tab-guide" hidden>
+      <p class="tv-panel-note">Rules from the <strong>trading-intelligence</strong> skill (TI), which wins over <strong>ict-smc-algo</strong> (SA) where they differ. EXT = an explicit extra rule. Every zone ends when invalidated, and never later than the end of the session after the one it formed in.</p>
+      <dl class="tv-guide">
+        <dt>Session breaks · killzones</dt><dd>Black dotted line at each 09:15 open. TI Indian killzones: morning 09:30–10:30, mid-day chop 11:30–13:00, afternoon 13:30–14:45.</dd>
+        <dt>PDH / PDL · opening range</dt><dd>Previous session high/low; opening range = 09:15–09:30 high/low (TI). Live for the session.</dd>
+        <dt>ORG / NWOG</dt><dd>TI model 3: gap between the previous close and the 09:15 open, CE = 50% pivot. NWOG on the first session of a week.</dd>
+        <dt>Premium / discount</dt><dd>TI PD matrix on the latest HTF swing range; EQ = 50%.</dd>
+        <dt>Liquidity: BSL / SSL, EQH / EQL</dt><dd>Stops beyond 3-candle swing highs/lows; relative equal highs/lows within 0.1×ATR (EXT) are inducement pools. Nearest resting levels shown.</dd>
+        <dt>Sweeps</dt><dd>TI Turtle Soup: wick beyond the level, <em>close</em> back inside. A close beyond is acceptance (a break), not a sweep. Markers for key levels and major swings.</dd>
+        <dt>BOS · MSS</dt><dd>BOS (TI): close beyond the last swing in the trend direction. MSS (TI): sell-side (buy-side) sweep, then within 10 bars a close beyond the swing high (low) formed within 30 bars, with an FVG in the move.</dd>
+        <dt>Displacement</dt><dd>TI: body ≥ 1.5×ATR(14) and wicks ≤ 35% of the range (outlined candles).</dd>
+        <dt>FVG (BISI / SIBI)</dt><dd>TI: <code>L[t] &gt; H[t-2]</code> with an up-close middle candle and gap ≥ 0.5×ATR(14). Wicks may probe; a <em>body</em> close beyond the CE (dotted 50%) ends it.</dd>
+        <dt>1st presented FVG</dt><dd>TI model 2: first FVG formed 09:15–10:00, with 1.0×, 2.0×, 2.5× reflection targets.</dd>
+        <dt>Inversion FVG</dt><dd>TI: a close through the far edge flips the gap (support ▲ / resistance ▼); spent on a close back through.</dd>
+        <dt>Order blocks</dt><dd>TI: lowest down-close candle before the displacement that broke structure and left an FVG (bearish: highest up-close). Dotted line = Mean Threshold; a body close beyond it ends the block.</dd>
+        <dt>Breaker / mitigation</dt><dd>TI: swing high between two lows; a close above it (with an FVG) makes the down candle at the high a +Breaker if the 2nd low swept the 1st, else a +Mitigation block. Bearish: mirror.</dd>
+        <dt>Rejection blocks</dt><dd>TI PD array: the wick beyond the bodies at a major swing (wick ≥ 50% of range and ≥ 1×ATR, EXT).</dd>
+        <dt>Balanced price range</dt><dd>TI: overlap of a BISI and an opposing SIBI formed within 10 bars (EXT window).</dd>
+        <dt>Volume imbalance</dt><dd>Body gap between consecutive candles of one session, ≥ 0.2×ATR (EXT).</dd>
+        <dt>HTF key levels</dt><dd>Swings and FVGs of the paired timeframe (1m→15m, 3m→1h, 5m→1h, 15m→4h, 1h→1D, 4h→1W, 1D→1W; the 1W chart uses its own weekly bars), closed HTF bars only.</dd>
+        <dt>Obsidian setups</dt><dd>TI strategy 1: 09:30–10:30 sweep of PDL / opening-range low / EQL, then displacement (wick ≤ 30%), MSS and an FVG. Entry at the FVG CE, stop at the sweep extreme, TP1 2R, TP2 PDH. Rare by design.</dd>
+        <dt>Market maker models</dt><dd>MMBM ▲ / MMSM ▼ from the SA state machine (sweep and displacement rules set to TI). Off by default: it adds 1–2 s per load.</dd>
+        <dt>Power of 3</dt><dd>TI: opening range = accumulation; first break of it = manipulation (Judas); first close back inside = distribution.</dd>
+      </dl>
+      <p class="tv-panel-note">Rule-based interpretations of ICT concepts, not signals with a proven edge. Not financial advice.</p>
+    </div>
+  </aside>
+
+  <footer class="tv-bottom">
+    <span id="status">Not loaded</span>
+    <span class="tv-spacer"></span>
+    <span data-feed-badge hidden></span>
+    <span id="clock" class="mono"></span>
+    <span class="tv-tz">IST (UTC+5:30)</span>
+    {% if not connected %}<a href="{{ url_for('main.login') }}" class="tv-warn">Sign in to Dhan to load data</a>{% endif %}
+  </footer>
+</div>
+
+<script src="{{ url_for('static', filename='vendor/lightweight-charts.standalone.production.js') }}"></script>
+<script src="{{ url_for('static', filename='ict-chart.js') }}"></script>
+{% endblock %}

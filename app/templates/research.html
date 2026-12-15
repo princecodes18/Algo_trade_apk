@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% block title %}{{ (sym ~ ' · ') if sym }}Research · Algo Trading{% endblock %}
+{% block page_header %}{% endblock %}
+
+{% block content %}
+<div id="rs-app" data-sym="{{ sym }}" data-page="{{ url_for('research.research_page') }}" data-markets="{{ url_for('markets.page') }}">
+
+<section class="card rs-search-card" aria-label="Find a stock">
+  <div class="rs-intro">
+    <h1 class="rs-page-title">Company research</h1>
+    <p class="hint">Nifty 500 and F&amp;O stocks. A plain-language note built only from NSE's filings and quote page, Wikipedia and headlines: facts with their numbers, no score and no recommendation.</p>
+  </div>
+  <div class="rs-find">
+    <form id="rs-form" class="rs-search" role="search" autocomplete="off">
+      <input id="rs-q" name="sym" aria-label="Symbol or company name" placeholder="Symbol or company name (e.g. HDFCBANK, Infosys)" value="{{ sym }}" aria-autocomplete="list" aria-controls="rs-suggest">
+      <button class="btn btn-primary btn-inline" type="submit">Open</button>
+    </form>
+    <ul class="rs-suggest" id="rs-suggest" role="listbox" hidden></ul>
+  </div>
+</section>
+
+<div id="rs-empty" class="card"{{ ' hidden' if sym }}>
+  <p class="muted">Search for a stock above, or open one from the <a href="{{ url_for('markets.page') }}">Markets</a> page.</p>
+</div>
+
+<div id="rs-note" hidden>
+  <section class="card rs-head">
+    <header class="rs-head-row">
+      <div>
+        <div class="rs-title-row"><h2 id="rs-title">—</h2><span id="rs-index" class="badge badge-off" hidden></span><span id="rs-chart"></span></div>
+        <p class="muted small" id="rs-class"></p>
+      </div>
+      <div class="rs-price">
+        <div class="rs-price-row"><span class="rs-ltp" id="rs-ltp">—</span><span id="rs-pct"></span></div>
+        <span class="muted small mono" id="rs-asof"></span>
+      </div>
+    </header>
+    <dl class="kv risk-status" id="rs-chips"></dl>
+    <ul class="rs-summary" id="rs-summary"></ul>
+  </section>
+
+  <section class="card rs-results-card" aria-labelledby="rs-res-title">
+    <header class="card-head">
+      <h2 id="rs-res-title">Quarterly results <span class="muted small rs-res-note" id="rs-res-note"></span></h2>
+      <span class="muted small">From the numbers</span>
+    </header>
+    <dl class="kv risk-status rs-ttm" id="rs-ttm"></dl>
+    <div class="rs-results-grid">
+      <div class="table-wrap"><table class="rs-results-table">
+        <thead><tr><th>Quarter</th><th class="num">Income (₹ cr)</th><th>Trend</th><th class="num">Profit before tax</th><th class="num">Profit</th><th class="num">Margin</th><th class="num">EPS</th></tr></thead>
+        <tbody id="rs-results"></tbody></table></div>
+      <div class="rs-box">
+        <h3 class="rs-box-title">Strengths</h3><ul class="rs-list rs-good" id="rs-good"></ul>
+        <h3 class="rs-box-title">Watch-points</h3><ul class="rs-list rs-watch" id="rs-watch"></ul>
+      </div>
+    </div>
+  </section>
+
+  <div class="grid-2 rs-split">
+    <section class="card" aria-labelledby="rs-what-title">
+      <header class="card-head rs-rule"><h2 id="rs-what-title">What it does &amp; what moves it</h2></header>
+      <p id="rs-what" class="rs-what"></p>
+      <ul class="rs-drivers" id="rs-drivers"></ul>
+      <blockquote class="rs-wiki" id="rs-wiki" hidden></blockquote>
+    </section>
+    <section class="card" aria-labelledby="rs-peer-title">
+      <header class="card-head rs-rule"><h2 id="rs-peer-title">Sector index peers</h2><span class="muted small mono" id="rs-peer-index"></span></header>
+      <div class="table-wrap"><table class="rs-peers-table">
+        <thead><tr><th>Stock</th><th class="num">Price</th><th class="num">Today</th><th class="num">1 month</th><th class="num">1 year</th><th class="num">From 52w high</th></tr></thead>
+        <tbody id="rs-peers"></tbody></table></div>
+    </section>
+  </div>
+
+  <section class="card" aria-labelledby="rs-news-title">
+    <header class="card-head"><h2 id="rs-news-title">Headlines</h2><span class="muted small mono">Google News · 60 days</span></header>
+    <ul class="news-list" id="rs-news"></ul>
+    <footer class="rs-sources"><p class="hint" id="rs-sources"></p><span class="hint">Facts only, not investment advice.</span></footer>
+  </section>
+</div>
+<div id="rs-error" class="alert alert-error" hidden></div>
+</div>
+<script src="{{ url_for('static', filename='chart-popup.js') }}"></script>
+<script src="{{ url_for('static', filename='news-popup.js') }}"></script>
+<script src="{{ url_for('static', filename='research.js') }}"></script>
+{% endblock %}

@@ -1,0 +1,25 @@
+{
+  "note": "Official schedules, times in IST. RBI MPC FY2026-27 (RBI press release, 2026); FOMC 2026 and the revised 2027 calendar (Federal Reserve, 12 Nov 2026). Fed dates are tentative until confirmed at the meeting before. Add RBI's FY2027-28 dates when RBI announces them.",
+  "valid_until": "2027-03-31",
+  "mpc_covered_from": "2026-04-01",
+  "events": [
+    {"date": "2026-04-08", "time": "10:00", "title": "RBI MPC rate decision", "tag": "policy",
+     "source": "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422"},
+    {"date": "2026-06-05", "time": "10:00", "title": "RBI MPC rate decision", "tag": "policy",
+     "source": "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422"},
+    {"date": "2026-08-05", "time": "10:00", "title": "RBI MPC rate decision", "tag": "policy",
+     "source": "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422"},
+    {"date": "2026-10-07", "time": "10:00", "title": "RBI MPC rate decision", "tag": "policy",
+     "source": "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422"},
+    {"date": "2026-12-04", "time": "10:00", "title": "RBI MPC rate decision", "tag": "policy",
+     "source": "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422"},
+    {"date": "2026-12-10", "time": "00:30", "title": "US FOMC rate decision", "tag": "global",
+     "source": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"},
+    {"date": "2027-01-28", "time": "00:30", "title": "US FOMC rate decision", "tag": "global",
+     "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"},
+    {"date": "2027-02-05", "time": "10:00", "title": "RBI MPC rate decision", "tag": "policy",
+     "source": "https://www.rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=62422"},
+    {"date": "2027-03-17", "time": "23:30", "title": "US FOMC rate decision", "tag": "global",
+     "source": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20261112a.htm"}
+  ]
+}

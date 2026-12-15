@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}Markets · Algo Trading{% endblock %}
+{% block page_header %}{% endblock %}
+
+{% block content %}
+<div id="mk-app" data-research-url="{{ url_for('research.research_page') }}">
+
+<section class="card mk-strip" aria-label="Market summary">
+  <dl class="kv risk-status mkt-chips">
+    <div class="risk-status-chip"><dt>Market</dt><dd id="mk-status">—</dd></div>
+    <div class="risk-status-chip"><dt>Nifty 50</dt><dd id="mk-nifty">—</dd></div>
+    <div class="risk-status-chip"><dt>Bank Nifty</dt><dd id="mk-bank">—</dd></div>
+    <div class="risk-status-chip"><dt>India VIX</dt><dd id="mk-vix">—</dd></div>
+    <div class="risk-status-chip mkt-breadth-chip"><dt>Breadth · Nifty 500</dt><dd id="mk-breadth">—</dd>
+      <div class="mkt-ad" role="img" aria-label="Advancing versus declining stocks"><span id="mk-ad-up"></span><span id="mk-ad-dn"></span></div></div>
+    <div class="risk-status-chip"><dt>Regime (last close)</dt><dd id="mk-regime">—</dd></div>
+  </dl>
+  <p class="muted small mk-asof" id="mk-asof"></p>
+</section>
+
+<section class="card mk-sectors" aria-labelledby="mk-sec-title">
+  <header class="card-head">
+    <h2 id="mk-sec-title">Sectors</h2>
+    <span class="muted small">Click a sector to see the stocks inside it.</span>
+  </header>
+  <div class="mk-tiles" id="mk-tiles" role="list"></div>
+  <div class="mk-sector" id="mk-sector" hidden>
+    <div class="mk-sector-head">
+      <h3 class="mk-sector-title" id="mk-sector-title">—</h3>
+      <dl class="kv risk-status" id="mk-sector-chips"></dl>
+    </div>
+    <div class="mk-sector-grid">
+      <div class="table-wrap mk-table"><table>
+        <thead><tr><th>Stock</th><th class="num">Price</th><th class="num">Move</th><th class="num">Since open</th><th>Day range</th><th class="num">Value (₹ cr)</th><th class="num">From 52w high</th></tr></thead>
+        <tbody id="mk-stocks"></tbody></table></div>
+      <aside>
+        <h3 class="or-sub">Headlines</h3>
+        <ul class="news-list" id="mk-sector-news"></ul>
+      </aside>
+    </div>
+  </div>
+</section>
+
+<section class="card" aria-labelledby="mk-so-title">
+  <header class="card-head">
+    <h2 id="mk-so-title">Since the open <span class="count" id="mk-so-count">—</span> <span id="mk-so-state"></span></h2>
+    <div class="mk-so-controls">
+      <div class="seg" role="group" aria-label="Which stocks to draw">
+        <button type="button" class="seg-btn active" data-so-show="ends" aria-pressed="true">Top &amp; bottom 10</button>
+        <button type="button" class="seg-btn" data-so-show="strong" aria-pressed="false">Strongest 20</button>
+        <button type="button" class="seg-btn" data-so-show="weak" aria-pressed="false">Weakest 20</button>
+        <button type="button" class="seg-btn" data-so-show="all" aria-pressed="false">All</button>
+      </div>
+      <div class="seg" role="group" aria-label="Scale">
+        <button type="button" class="seg-btn active" data-so-scale="pct" aria-pressed="true">% from open</button>
+        <button type="button" class="seg-btn" data-so-scale="norm" aria-pressed="false">Normal moves</button>
+      </div>
+      <select id="mk-so-day" class="mk-so-day" aria-label="Session" hidden></select>
+    </div>
+  </header>
+  <div class="mk-so-grid">
+    <div class="mk-so-wrap">
+      <div class="mk-so-chart" id="mk-so-chart" role="img" aria-label="Each F&amp;O stock's move since the open, with Nifty 50 dashed"></div>
+      <p class="mk-so-empty muted" id="mk-so-empty" hidden>No minute prices yet. The day is being filled in from NSE.</p>
+      <span class="mk-so-pick" id="mk-so-pick" aria-live="polite"></span>
+    </div>
+    <ol class="mk-so-legend" id="mk-so-legend" aria-label="Stocks drawn"></ol>
+  </div>
+  <p class="hint" id="mk-so-note"></p>
+</section>
+
+<section class="card" aria-labelledby="mk-mov-title">
+  <header class="card-head">
+    <h2 id="mk-mov-title">F&amp;O movers <span class="count" id="mk-mov-count">—</span></h2>
+    <div class="seg" role="group" aria-label="Sort movers">
+      <button type="button" class="seg-btn active" data-sort="strong" aria-pressed="true">Strongest</button>
+      <button type="button" class="seg-btn" data-sort="weak" aria-pressed="false">Weakest</button>
+      <button type="button" class="seg-btn" data-sort="active" aria-pressed="false">Most traded</button>
+      <button type="button" class="seg-btn" data-sort="high" aria-pressed="false">Near 52w high</button>
+      <button type="button" class="seg-btn" data-sort="low" aria-pressed="false">Near 52w low</button>
+    </div>
+  </header>
+  <div class="mk-mov-tools">
+    <label class="field mk-filter">Filter <input id="mk-filter" placeholder="Symbol or company" autocomplete="off"></label>
+    <p class="hint" id="mk-norm-note"></p>
+  </div>
+  <div class="table-wrap mk-table"><table>
+    <thead><tr><th>Stock</th><th class="num">Price</th><th class="num">Move</th><th class="num">Since open</th><th class="num" title="Move since the open divided by NSE's daily volatility for the stock">In normal moves</th><th>Day range</th><th class="num">Value (₹ cr)</th><th class="num">From 52w high</th></tr></thead>
+    <tbody id="mk-movers"><tr><td colspan="8" class="muted">Loading…</td></tr></tbody></table></div>
+</section>
+
+<section class="card" aria-labelledby="mk-news-title">
+  <header class="card-head">
+    <h2 id="mk-news-title">Market headlines</h2>
+    <span class="mk-news-meta">
+      <span class="muted small" id="mk-news-asof">Google News · last 7 days</span>
+      <button class="icon-btn icon-btn-sm" id="mk-news-refresh" type="button" title="Fetch the latest headlines">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
+        <span class="sr-only">Fetch the latest headlines</span>
+      </button>
+    </span>
+  </header>
+  <ul class="news-list news-list-wide" id="mk-news"><li class="muted">Loading…</li></ul>
+</section>
+
+<p class="hint">NSE's public pages (prices refresh every 30 s while the market is open) and Google News headlines. "In normal moves" divides the move since the open by NSE's daily volatility figure for that stock, so moves in quiet and volatile stocks can be compared. "Since the open" fills the day in from NSE's minute prices (one stock at a time, most-traded first, so a full pass takes several minutes) and then adds a point each minute while this page is open; each day is kept for 10 sessions. Context only, not signals.</p>
+</div>
+<script src="{{ url_for('static', filename='vendor/lightweight-charts.standalone.production.js') }}"></script>
+<script src="{{ url_for('static', filename='chart-popup.js') }}"></script>
+<script src="{{ url_for('static', filename='news-popup.js') }}"></script>
+<script src="{{ url_for('static', filename='markets.js') }}"></script>
+<script src="{{ url_for('static', filename='since-open.js') }}"></script>
+{% endblock %}

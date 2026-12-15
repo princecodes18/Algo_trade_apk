@@ -1,0 +1,68 @@
+{% extends "base.html" %}
+{% block title %}Connect to Dhan · Algo Trading{% endblock %}
+{% import "_nav.html" as navm with context %}
+{% block heading %}Sign in{% endblock %}
+
+{% block content %}
+<section class="login">
+  <div class="card login-card">
+    <div class="login-logo">{{ navm.brand_logo('logo', 'login-logo-img') }}</div>
+    <h1>Connect your Dhan account</h1>
+    <p class="muted">Sign in with your Dhan PIN and TOTP. The access token Dhan issues is valid for 24 hours and is cached only on this computer.</p>
+
+    {% if error %}
+      <div class="alert alert-error" role="alert">{{ error }}</div>
+    {% endif %}
+
+    <form method="post" action="{{ url_for('main.login') }}" class="form" autocomplete="off">
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+
+      {% if needs.client_id %}
+        <label class="field">
+          <span>Dhan Client ID</span>
+          <input name="client_id" value="{{ client_id or '' }}" inputmode="numeric" required autofocus>
+        </label>
+      {% else %}
+        <div class="field-static">
+          <span>Dhan Client ID</span>
+          <strong>{{ client_id }}</strong>
+          <small class="muted">from your settings</small>
+        </div>
+      {% endif %}
+
+      {% if needs.pin %}
+        <label class="field">
+          <span>Dhan PIN</span>
+          <input name="pin" type="password" inputmode="numeric" pattern="[0-9]*" required
+                 {% if not needs.client_id %}autofocus{% endif %}>
+        </label>
+      {% else %}
+        <div class="field-static">
+          <span>Dhan PIN</span>
+          <strong>••••••</strong>
+          <small class="muted">from your settings</small>
+        </div>
+      {% endif %}
+
+      {% if needs.totp %}
+        <label class="field">
+          <span>TOTP code</span>
+          <input name="totp" inputmode="numeric" pattern="[0-9]{6}" maxlength="6"
+                 placeholder="6-digit code from your authenticator app" required>
+        </label>
+      {% else %}
+        <div class="field-static">
+          <span>TOTP</span>
+          <strong>Auto-generated</strong>
+          <small class="muted">from DHAN_TOTP_SECRET</small>
+        </div>
+      {% endif %}
+
+      <button type="submit" class="btn btn-primary">Connect to Dhan</button>
+    </form>
+
+    <p class="hint">Repeated wrong PIN or TOTP attempts can lock your Dhan account. TOTP must be enabled first on
+      <strong>web.dhan.co → My Profile → DhanHQ Trading APIs → Setup TOTP</strong>.</p>
+  </div>
+</section>
+{% endblock %}

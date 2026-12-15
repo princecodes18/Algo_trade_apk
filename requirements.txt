@@ -1,0 +1,8 @@
+flask>=3.1
+requests>=2.32
+python-dotenv>=1.0
+pyotp>=2.9
+websockets>=12
+tzdata
+numpy
+pandas

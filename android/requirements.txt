@@ -1,0 +1,10 @@
+# What the APK installs. numpy and pandas are the newest Chaquopy has for Android.
+# dhanhq is left out on purpose: nothing in the app calls it, and it can place orders.
+flask==3.1.3
+requests==2.34.2
+python-dotenv==1.2.4
+pyotp==2.12.1
+websockets==17.4
+tzdata==2026.6
+numpy==1.26.2
+pandas==2.1.3

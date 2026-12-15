@@ -1,0 +1,10 @@
+{
+  "note": "NSE session regimes (FOREX_VS_INDIAN_MARKETS §3, SOURCE_REGISTER S-06 to S-11, S-21). Add a row when the exchange changes timings; never edit an old one.",
+  "regimes": [
+    {"from": "2000-01-01", "name": "VWAP", "futures_pre_open": false, "cash_close": "15:30", "fo_close": "15:30"},
+    {"from": "2025-12-08", "name": "VWAP", "futures_pre_open": true, "cash_close": "15:30", "fo_close": "15:30"},
+    {"from": "2026-08-03", "name": "CAS1", "futures_pre_open": true, "cash_close": "15:15", "fo_close": "15:40"},
+    {"from": "2026-12-07", "name": "CAS2", "futures_pre_open": true, "cash_close": "15:30", "fo_close": "15:45"}
+  ],
+  "special": {"2025-02-01": "budget", "2026-02-01": "budget", "2026-11-08": "muhurat"}
+}

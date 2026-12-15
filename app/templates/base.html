@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark light">
+  <title>{% block title %}Algo Trading{% endblock %}</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3ClinearGradient id='f'%3E%3Cstop offset='0' stop-color='%23560f68' stop-opacity='.35'/%3E%3Cstop offset='1' stop-color='%23560f68'/%3E%3C/linearGradient%3E%3Cpath d='M2 6h28L19 16l11 10H2z' fill='url(%23f)'/%3E%3C/svg%3E">
+  <script src="{{ url_for('static', filename='theme.js') }}"></script>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body{% if config.MONITOR_ONLY %} class="monitor-only"{% endif %}>
+{% import "_nav.html" as navm with context %}
+<div class="app-shell">
+  {% block topnav %}
+  <header class="topnav-wrap">
+    <nav class="topnav" aria-label="Main">
+      <a class="brand" href="{{ url_for('main.dashboard') }}" title="Algo Trading · Dhan">
+        {{ navm.brand_logo() }}
+      </a>
+      <div class="nav-links">
+        {{ navm.page_links() }}
+      </div>
+      <span class="nav-spacer"></span>
+      <div class="topbar-right"><span data-feed-badge hidden></span>{{ navm.theme_toggle() }}{% block nav %}{% endblock %}</div>
+    </nav>
+  </header>
+  {% endblock %}
+
+  <div class="app-main">
+    {% block page_header %}
+    <header class="page-header">
+      <div class="page-title">
+        <h1>{% block heading %}Algo Trading{% endblock %}</h1>
+        <p class="page-sub">{% block subheading %}Algo Trading · Dhan{% endblock %}</p>
+      </div>
+    </header>
+    {% endblock %}
+
+    <main class="{% block main_class %}container{% endblock %}">
+      {% with messages = get_flashed_messages(with_categories=true) %}
+        {% for category, message in messages %}
+          <div class="alert alert-{{ category }}" role="status">{{ message }}</div>
+        {% endfor %}
+      {% endwith %}
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</div>
+<script src="{{ url_for('static', filename='feed-badge.js') }}" defer></script>
+</body>
+</html>

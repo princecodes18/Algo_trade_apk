@@ -1,0 +1,586 @@
+{% extends "base.html" %}
+{% block title %}Dashboard · Algo Trading{% endblock %}
+{% import "_nav.html" as navm with context %}
+{% block page_header %}{% endblock %}{# no page heading: content starts right under the navbar #}
+
+{% block nav %}
+  {% set who = dhan.client_name or dhan.client_id %}
+  <span class="nav-divider" aria-hidden="true"></span>
+  <a class="icon-btn" href="{{ url_for('main.dashboard') }}" title="Refresh">
+    <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v5h-5"/></svg>
+    <span class="sr-only">Refresh</span>
+  </a>
+  <form method="post" action="{{ url_for('main.logout') }}">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <button class="icon-btn" type="submit" title="Disconnect from Dhan">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/><path d="M10 16l-4-4 4-4M6 12h10"/></svg>
+      <span class="sr-only">Disconnect</span>
+    </button>
+  </form>
+  <span class="account-name">{{ who }}</span>
+  <span class="avatar" title="Connected · {{ who }} · token expires {{ dhan.expires_at|when }} IST">
+    {{ (who.split()|map('first')|join)[:2]|upper }}
+    <span class="dot" aria-hidden="true"></span>
+    <span class="sr-only">Connected · {{ who }}</span>
+  </span>
+{% endblock %}
+
+{% block content %}
+{% macro status_badge(value) -%}
+  {%- set active = (value or '')|lower == 'active' -%}
+  {%- set label = 'Inactive' if (value or '')|lower == 'deactive' else value -%}
+  <span class="badge {{ 'badge-on' if active else 'badge-off' }}">{{ label or '—' }}</span>
+{%- endmacro %}
+{% set day_pnl = totals.realized + totals.unrealized %}
+
+{% set r = risk %}
+<div class="dash-top">
+
+
+<section id="risk" class="card risk-card">
+  <header class="card-head">
+    <h2 class="h-ico">{{ navm.icon('shield-check', 'ico ico-head') }}Risk control · daily loss guard &amp; kill switch</h2>
+    <span class="muted small with-ico">{{ navm.icon('clock') }}<span id="r-updated">{{ ('P&L updated ' ~ r.updated) if r.updated else 'waiting for the first update' }}</span></span>
+  </header>
+  {% if config.MONITOR_ONLY %}
+  <div class="alert alert-info">Monitor only: this phone never cancels, exits or turns on the kill switch. For stops, use Dhan's own app or website.</div>
+  {% endif %}
+  <div class="risk-grid">
+    <div class="risk-pnl">
+      <div class="risk-pnl-main">
+        {% set shown = r.net if r.net is not none else r.pnl %}
+        <span class="kpi-label" id="r-pnl-label">Today's P&amp;L ({{ 'net: realised − margin used' if r.net is not none else 'Dhan, before charges' }})</span>
+        <span id="r-pnl" class="risk-pnl-value {{ (shown or 0)|pnl_class }}">{{ shown|inr if shown is not none else '—' }}</span>
+      </div>
+      <div class="risk-pnl-side">
+        <small id="r-split" class="muted">realised {{ r.realized|inr }} · open {{ r.unrealized|inr }}{% if r.net is not none %} · margin used {{ r.margin_used|inr }}{% endif %}</small>
+        <button id="kill-open" class="btn btn-danger btn-inline" type="button" {{ 'disabled' if r.kill_active or r.busy }}>{{ navm.icon('octagon-alert') }}Kill switch: stop trading for today</button>
+        <span class="muted small">Use it when your trading rules for the day are met.</span>
+      </div>
+      <div class="meter" role="img" aria-label="share of the daily loss limit used"><span id="r-meter" class="{{ 'hot' if r.used_pct >= 80 else ('warm' if r.used_pct >= 50 else '') }}" style="width: {{ r.used_pct }}%"></span></div>
+      <small id="r-buffer" class="muted">{% if r.buffer is not none %}{% if r.buffer >= 0 %}{{ r.buffer|inr }} left before{% else %}{{ (-r.buffer)|inr }} beyond{% endif %} the −{{ r.loss_limit|inr }} limit (counted on Dhan's P&amp;L){% endif %}</small>
+    </div>
+    <dl class="kv risk-status">
+      <div class="risk-status-chip"><dt>Kill switch{{ navm.icon('power') }}</dt>
+        <dd id="r-kill">{{ 'ON: trading disabled for today' if r.kill_active else ('off' if r.kill_switch else '—') }}</dd></div>
+      <div class="risk-status-chip"><dt>Auto protection{{ navm.icon('shield') }}</dt>
+        <dd id="r-guard">{{ 'on' if r.enabled else 'off' }}</dd></div>
+      <div class="risk-status-chip"><dt>Dhan P&amp;L exit{{ navm.icon('exit') }}</dt>
+        <dd id="r-pnlexit">{{ 'set for today' if r.armed_today else 'not set today' }}</dd></div>
+      <div class="risk-status-chip"><dt>Open positions{{ navm.icon('arrow-down-up') }}</dt>
+        <dd id="r-open">{{ r.open_positions|length }}</dd></div>
+      <div class="risk-status-chip"><dt>Pending orders{{ navm.icon('clipboard-list') }}</dt>
+        <dd id="r-orders">{{ r.pending_orders if r.pending_orders is not none else '—' }}</dd></div>
+      <div class="risk-status-chip" title="Dhan accepts the kill switch's cancel / exit calls only from the static IP whitelisted in Dhan → My Profile → DhanHQ APIs"><dt>Static IP{{ navm.icon('network') }}</dt>
+        <dd id="r-ip">{% set ip = r.ip or {} %}{% if ip.match %}<span class="badge badge-on">matches</span> {{ ip.whitelisted }}{% elif ip.match == false %}<span class="badge badge-exit">mismatch</span> this PC {{ ip.public }}{% elif ip.whitelisted %}{{ ip.whitelisted }} · checking{% else %}not set{% endif %}</dd></div>
+    </dl>
+  </div>
+  <div class="kill-zone">
+    <form id="kill-confirm" class="kill-confirm" method="post" action="{{ url_for('risk.risk_kill') }}" hidden>
+      <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+      <input type="hidden" name="confirm" value="yes">
+      <p><strong>This will, on your live Dhan account:</strong></p>
+      <ol>
+        <li>cancel <span id="kc-orders">{{ r.pending_orders or 0 }}</span> pending order(s),</li>
+        <li>exit <span id="kc-open">{{ r.open_positions|length }}</span> open position(s) at market<span id="kc-list"></span>,</li>
+        <li>turn on Dhan's kill switch: no more trading for the rest of today. This app cannot turn it back off.</li>
+      </ol>
+      <div class="actions">
+        <button class="btn btn-danger btn-inline" type="submit">Yes, exit everything and stop trading today</button>
+        <button id="kill-cancel" class="btn btn-ghost" type="button">Cancel</button>
+      </div>
+    </form>
+  </div>
+
+  <div id="r-ipwarn" class="alert alert-warning alert-ico" {{ '' if r.ip_warning else 'hidden' }}>{{ r.ip_warning }}</div>
+
+  <div id="r-error" class="alert alert-error" {{ '' if r.error else 'hidden' }}>{{ r.error }}</div>
+  <div id="r-busy" class="alert alert-info" hidden></div>
+
+  <form method="post" action="{{ url_for('risk.risk_settings') }}" class="inline-form risk-settings">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <label class="check"><input type="checkbox" name="enabled" {{ 'checked' if r.enabled }}> Auto protection</label>
+    <label>when today's loss reaches ₹ <input class="input-num" type="number" name="loss_limit" min="500" max="100000" step="50" value="{{ '%.0f'|format(r.loss_limit) }}" required></label>
+    <span class="muted small">close all positions and turn on the kill switch</span>
+    <button class="btn btn-primary btn-inline" type="submit">Save</button>
+  </form>
+  <p class="hint">Saving with auto protection on sets Dhan's own P&amp;L based exit for today: Dhan's servers exit every position and turn on the kill switch at that loss, even if this app or your laptop is off. Dhan clears it after each session, so keep the app open in the morning to set it again (from 09:00). As a backup, while the app runs it checks your P&amp;L every 3 seconds and runs the same steps itself if the loss stays past the limit for 20 seconds. <strong>If today's loss is already beyond the limit when you save, Dhan acts immediately.</strong></p>
+
+  <details class="risk-log">
+    <summary>Guard activity</summary>
+    <ul id="r-events" class="log">
+      {% for e in r.events %}<li class="log-{{ e.kind }}"><span class="mono muted">{{ e.time }}</span> {{ e.msg }}</li>{% else %}<li class="muted">Nothing yet.</li>{% endfor %}
+    </ul>
+  </details>
+</section>
+
+<section class="kpis" aria-label="Summary">
+  <div class="kpi">
+    <span class="kpi-label">Available to trade</span>
+    <span class="kpi-value">{{ funds.get('availabelBalance')|inr }}</span>
+  </div>
+  <div class="kpi">
+    <span class="kpi-label">Withdrawable</span>
+    <span class="kpi-value">{{ funds.get('withdrawableBalance')|inr }}</span>
+  </div>
+  <div class="kpi">
+    <span class="kpi-label">Margin used</span>
+    <span class="kpi-value">{{ funds.get('utilizedAmount')|inr }}</span>
+  </div>
+  <div class="kpi {{ 'kpi-pos' if day_pnl > 0 else ('kpi-neg' if day_pnl < 0 else '') }}">
+    <span class="kpi-label">Positions P&amp;L</span>
+    <span class="kpi-value {{ day_pnl|pnl_class }}">{{ day_pnl|inr }}</span>
+  </div>
+
+  {% set j = journal %}
+  <article class="journal-tile" id="journal-tile" aria-labelledby="jt-title">
+    <div class="journal-tile-head">
+      <span class="kpi-label" id="jt-title">Trading journal</span>
+      <button class="icon-btn icon-btn-sm" id="journal-open" type="button" title="Open journal">
+        <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M10 20H4v-6M20 4l-7 7M4 20l7-7"/></svg>
+        <span class="sr-only">Open journal</span>
+      </button>
+    </div>
+    <div class="journal-tile-stats">
+      <span class="kpi-value" id="jt-count">{{ j.count }}</span>
+      <span class="muted small">trade{{ '' if j.count == 1 else 's' }} journaled</span>
+    </div>
+    <p class="journal-tile-meta small" id="jt-meta">
+      {% if j.count %}{{ j.wins }} won · {{ j.losses }} lost · net <span class="{{ j.net|pnl_class }}">{{ j.net|inr }}</span>{% else %}<span class="muted">Journal each trading day with its trades.</span>{% endif %}
+    </p>
+    <p class="journal-tile-last small muted" id="jt-last">
+      {% if j.last %}Last: {{ j.last.date }} · {{ j.last.trade_count }} trade{{ '' if j.last.trade_count == 1 else 's' }}{% if j.last.net is not none %} · <span class="{{ j.last.net|pnl_class }}">{{ j.last.net|inr }}</span>{% endif %}{% endif %}
+    </p>
+    <button class="btn btn-primary btn-inline journal-new" id="journal-new" type="button">{{ navm.icon('plus') }}New entry</button>
+  </article>
+  <article class="events-tile" aria-labelledby="ev-title">
+    <div class="events-head">
+      <h2 class="events-title h-ico" id="ev-title">{{ navm.icon('calendar', 'ico ico-head') }}Key market events</h2>
+      <span class="muted small mono" id="mkt-events-month"></span>
+    </div>
+    <ol class="events" id="mkt-events"><li class="muted small">Loading…</li></ol>
+    <p class="hint" id="mkt-events-src"></p>
+  </article>
+</section>
+</div>
+
+<section id="discipline" class="card dc-card" aria-labelledby="dc-title"
+         data-api="{{ url_for('discipline.discipline_status') }}"
+         data-plan="{{ url_for('discipline.discipline_plan') }}"
+         data-csrf="{{ csrf_token() }}">
+  <header class="card-head">
+    <h2 id="dc-title" class="h-ico">{{ navm.icon('list-checks', 'ico ico-head') }}Trading discipline · today</h2>
+    <span id="dc-updated" class="muted small">loading</span>
+  </header>
+  <div id="dc-stop" class="alert alert-warning" role="status" hidden></div>
+  <div id="dc-error" class="alert alert-error" hidden></div>
+  <dl class="kv risk-status">
+    <div class="risk-status-chip"><dt>Today</dt><dd id="dc-state">—</dd></div>
+    <div class="risk-status-chip"><dt>Trades</dt><dd id="dc-trades">—</dd></div>
+    <div class="risk-status-chip"><dt>Losing trades</dt><dd id="dc-losses">—</dd></div>
+    <div class="risk-status-chip"><dt>Booked (before charges)</dt><dd id="dc-booked">—</dd></div>
+    <div class="risk-status-chip"><dt>Charges (estimate)</dt><dd id="dc-charges">—</dd></div>
+    <div class="risk-status-chip"><dt>Profit floor</dt><dd id="dc-floor">—</dd></div>
+    <div class="risk-status-chip"><dt>Rule-breaks</dt><dd id="dc-breaks">—</dd></div>
+    <div class="risk-status-chip"><dt>Mode</dt><dd id="dc-mode">—</dd></div>
+  </dl>
+  <div class="table-wrap dc-table">
+    <table>
+      <thead><tr><th>#</th><th>Contract</th><th>Opened</th><th>Closed</th><th class="num">Qty</th><th class="num">P&amp;L</th><th class="num">Charges (est.)</th><th>Plan</th><th>Rule-breaks</th></tr></thead>
+      <tbody id="dc-rows"><tr><td colspan="9" class="muted">No trades yet today.</td></tr></tbody>
+    </table>
+  </div>
+
+  <div class="dc-plan-box">
+  <h3 class="dc-plan-title">Plan the next trade</h3>
+  <form id="dc-plan" class="dc-plan" novalidate>
+    <label class="field">Contract (optional)<input name="symbol" autocomplete="off" placeholder="NIFTY 25850 CE"></label>
+    <label class="field">Setup (needed to save)<input name="setup" autocomplete="off" placeholder="e.g. 5m FVG after sweep"></label>
+    <label class="field">Entry ₹<input name="entry" type="number" step="0.05" min="0" inputmode="decimal" required></label>
+    <label class="field">Stop ₹<input name="stop" type="number" step="0.05" min="0" inputmode="decimal" required></label>
+    <label class="field">Lot size<input name="lot_size" type="number" step="1" min="1" required></label>
+    <label class="field">Risk ₹<input name="risk" type="number" step="50" min="100" inputmode="numeric"></label>
+    <div class="dc-plan-actions">
+      <button class="btn btn-primary btn-inline" type="submit">Calculate</button>
+      <button class="btn btn-ghost btn-inline" type="button" id="dc-save">Save plan</button>
+    </div>
+  </form>
+  <div id="dc-result" class="dc-result" aria-live="polite" hidden></div>
+  <div class="dc-plan-foot">
+  <p class="hint" id="dc-rules"></p>
+
+  <form method="post" action="{{ url_for('discipline.discipline_enforce') }}" class="inline-form dc-enforce" id="dc-enforce-form">
+    <input type="hidden" name="_csrf" value="{{ csrf_token() }}">
+    <input type="hidden" name="confirm" value="">
+    <label class="check"><input type="checkbox" name="enforce" id="dc-enforce"> Enforce these rules on my Dhan account</label>
+    <button class="btn btn-ghost" type="submit">Save</button>
+    <span class="muted small" id="dc-enforce-note">Off: shadow mode, the app only shows and logs what it would do.</span>
+  </form>
+  </div>
+  </div>
+</section>
+
+<section id="analytics" class="card an-card" aria-labelledby="an-title"
+         data-api="{{ url_for('journal.journal_analytics') }}"
+         data-capital="{{ funds.get('sodLimit') or funds.get('availabelBalance') or '' }}">
+  <header class="card-head">
+    <h2 id="an-title" class="h-ico">{{ navm.icon('chart-square', 'ico ico-head') }}Risk analysis &amp; performance analytics</h2>
+    <span class="an-head">
+      <span class="muted small mono" id="an-summary">loading</span>
+      <span class="seg" role="group" aria-label="Period">
+        <button type="button" class="seg-btn active" data-range="30d" aria-pressed="true">30D</button>
+        <button type="button" class="seg-btn" data-range="7d" aria-pressed="false">7D</button>
+        <button type="button" class="seg-btn" data-range="all" aria-pressed="false">All</button>
+      </span>
+    </span>
+  </header>
+  <div id="an-error" class="alert alert-error" hidden></div>
+  <dl class="kv risk-status an-kpis">
+    <div class="risk-status-chip"><dt>Win rate</dt><dd id="an-winrate">—</dd><dd class="an-sub" id="an-winrate-sub"></dd></div>
+    <div class="risk-status-chip"><dt>Profit factor</dt><dd id="an-pf">—</dd><dd class="an-sub" id="an-pf-sub"></dd></div>
+    <div class="risk-status-chip"><dt>Expectancy</dt><dd id="an-exp">—</dd><dd class="an-sub" id="an-exp-sub"></dd></div>
+    <div class="risk-status-chip"><dt>Sharpe ratio</dt><dd id="an-sharpe">—</dd><dd class="an-sub" id="an-sharpe-sub"></dd></div>
+    <div class="risk-status-chip"><dt>Max drawdown</dt><dd id="an-dd">—</dd><dd class="an-sub" id="an-dd-sub"></dd></div>
+    <div class="risk-status-chip"><dt>Payoff ratio</dt><dd id="an-payoff">—</dd><dd class="an-sub" id="an-payoff-sub"></dd></div>
+  </dl>
+  <div class="an-grid">
+    <div class="an-box">
+      <div class="an-box-head"><h3>Cumulative net P&amp;L curve</h3><span class="mono small" id="an-curve-meta"></span></div>
+      <svg id="an-curve" class="an-curve" viewBox="0 0 600 200" role="img" aria-label="Cumulative net P&amp;L after each journaled trade"></svg>
+      <div class="an-curve-x mono small muted" id="an-curve-x"></div>
+    </div>
+    <div class="an-box">
+      <div class="an-box-head"><h3>Risk exposure &amp; tail metrics</h3><span class="badge badge-off" id="an-limit" hidden></span></div>
+      <dl class="kv kv-num an-risk">
+        <dt>Daily VaR (95%)</dt><dd id="an-var">—</dd>
+        <dt>Half-Kelly (statistic)</dt><dd id="an-kelly">—</dd>
+        <dt>Configured trade risk</dt><dd id="an-risk">—</dd>
+        <dt>Streaks (W / L)</dt><dd id="an-streaks">—</dd>
+        <dt>Recovery factor</dt><dd id="an-recovery">—</dd>
+      </dl>
+      <div class="an-wl">
+        <div class="an-wl-labels small"><span id="an-wins-label"></span><span id="an-losses-label"></span></div>
+        <div class="an-wl-bar" role="img" aria-label="Share of winning and losing trades"><span class="pos-fill" id="an-wins-bar"></span><span class="neg-fill" id="an-losses-bar"></span></div>
+      </div>
+    </div>
+  </div>
+  <p class="hint" id="an-note">From the Net P&amp;L in your trading journal. A description of past trades: not a forecast, a sizing instruction or advice.</p>
+</section>
+
+{% set o = journal_opts %}
+<dialog class="modal journal-modal" id="journal-dialog" aria-labelledby="jd-title"
+        data-csrf="{{ csrf_token() }}" data-img-base="{{ url_for('journal.journal_image', name='x')[:-1] }}"
+        data-max-images="{{ o.max_images }}" data-max-trades="{{ o.max_trades }}">
+  <header class="modal-head">
+    <div class="modal-title">
+      <h2 id="jd-title">Trading journal</h2>
+      <span class="muted small" id="jd-summary"></span>
+    </div>
+    <span class="nav-spacer"></span>
+    <button class="btn btn-primary btn-inline" id="jd-new" type="button">{{ navm.icon('plus') }}New entry</button>
+    <button class="icon-btn" id="jd-close" type="button" title="Close (Esc)">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      <span class="sr-only">Close</span>
+    </button>
+  </header>
+  <div class="journal-body">
+    <aside class="journal-list" aria-label="Journal entries"><ol id="jd-list"></ol></aside>
+    <section class="journal-pane" id="jd-pane" aria-live="polite"></section>
+  </div>
+  <div class="lightbox" id="jd-lightbox" hidden>
+    <img id="jd-lightbox-img" alt="Trade screenshot">
+    <button class="icon-btn" id="jd-lightbox-close" type="button" title="Close">
+      <svg viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg>
+      <span class="sr-only">Close screenshot</span>
+    </button>
+  </div>
+</dialog>
+
+<template id="jd-start-tpl">
+  <form class="journal-form jf-start" novalidate>
+    <div class="alert alert-error jf-error" hidden></div>
+    <fieldset>
+      <legend>Which day are you journaling?</legend>
+      <div class="jf-grid">
+        <label class="field">Date <input type="date" name="date" required></label>
+      </div>
+      <p class="hint">One entry holds all the trades of that day. If the day already has an entry, it opens for editing.</p>
+      <p class="hint">Closed trades are journaled by themselves while the app runs; <strong>Import from Dhan</strong> fetches a chosen day. Net P&amp;L is after estimated charges. Stop-loss comes from your plan ticket (or, for today, a Dhan stop order); add the rest by hand.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Setup checklist</legend>
+      <div class="jf-cl"></div>
+      <p class="hint">Every trade in a new entry gets this checklist. Editing it changes new entries only.</p>
+    </fieldset>
+    <div class="actions jf-actions">
+      <button class="btn btn-primary btn-inline" type="submit">Continue</button>
+      <button class="btn btn-ghost btn-inline jf-import" type="button">Import from Dhan</button>
+      <button class="btn btn-ghost jf-cancel" type="button">Cancel</button>
+    </div>
+  </form>
+</template>
+
+<template id="jd-form-tpl">
+  <form class="journal-form" novalidate>
+    <div class="alert alert-error jf-error" hidden></div>
+    <div class="alert alert-info jf-note" hidden></div>
+    <fieldset>
+      <legend>Day</legend>
+      <div class="jf-grid">
+        <label class="field">Date <input type="date" name="date" required></label>
+      </div>
+    </fieldset>
+    <div class="jf-trades"></div>
+    <button class="btn btn-ghost btn-inline jf-add-trade" type="button">+ Add trade</button>
+    <div class="actions jf-actions">
+      <button class="btn btn-primary btn-inline" type="submit">Save entry</button>
+      <button class="btn btn-ghost jf-cancel" type="button">Cancel</button>
+    </div>
+  </form>
+</template>
+
+<template id="jd-trade-tpl">
+  <section class="jf-trade">
+    <header class="jf-trade-head">
+      <h4 class="jf-trade-title">Trade 1</h4>
+      <button class="btn btn-ghost jf-remove-trade" type="button">Remove trade</button>
+    </header>
+    <fieldset>
+      <legend>Trade overview</legend>
+      <div class="jf-grid">
+        <label class="field">Time <input type="time" name="time"></label>
+        <label class="field">Session
+          <select name="session"><option value="">—</option>{% for s in o.sessions %}<option>{{ s }}</option>{% endfor %}</select></label>
+        <label class="field jf-wide">Instrument <input name="instrument" maxlength="80" placeholder="NIFTY 25200 CE" required></label>
+        <label class="field">Direction
+          <select name="direction"><option value="">—</option>{% for s in o.directions %}<option>{{ s }}</option>{% endfor %}</select></label>
+        <label class="field jf-wide">Strategy / model <input name="strategy" maxlength="80" placeholder="Obsidian, FVG retest…"></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Context</legend>
+      <div class="jf-grid">
+        <label class="field">Daily bias
+          <select name="bias"><option value="">—</option>{% for s in o.biases %}<option>{{ s }}</option>{% endfor %}</select></label>
+        <label class="field">Market state
+          <select name="market_state"><option value="">—</option>{% for s in o.market_states %}<option>{{ s }}</option>{% endfor %}</select></label>
+        <label class="field jf-wide">Draw on liquidity <input name="draw_on_liquidity" maxlength="200" placeholder="PDH, session high…"></label>
+        <label class="field jf-wide">News / events <input name="news" maxlength="200" placeholder="RBI policy, US CPI…"></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Setup checklist</legend>
+      <div class="jf-checks"></div>
+    </fieldset>
+    <fieldset>
+      <legend>Execution</legend>
+      <div class="jf-grid jf-grid-num">
+        <label class="field">Entry <input name="entry" inputmode="decimal"></label>
+        <label class="field">Stop-loss <input name="stop" inputmode="decimal"></label>
+        <label class="field">Take-profit 1 <input name="tp1" inputmode="decimal"></label>
+        <label class="field">Take-profit 2 <input name="tp2" inputmode="decimal"></label>
+        <label class="field">Quantity <input name="qty" inputmode="decimal"></label>
+        <label class="field">Exit <input name="exit" inputmode="decimal"></label>
+        <label class="field">Net P&amp;L (₹) <input name="pnl" inputmode="decimal"></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Review</legend>
+      <div class="jf-grid">
+        <label class="field">Followed the rules?
+          <select name="rule_adherence"><option value="">—</option>{% for s in o.adherence %}<option>{{ s }}</option>{% endfor %}</select></label>
+        <label class="field jf-full">Execution quality <textarea name="execution_quality" rows="2" maxlength="2000" placeholder="Hesitation, FOMO, early exit?"></textarea></label>
+        <label class="field jf-full">Key lessons <textarea name="lessons" rows="3" maxlength="4000"></textarea></label>
+        <label class="field jf-full">Notes <textarea name="notes" rows="3" maxlength="4000"></textarea></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Screenshots</legend>
+      <div class="jf-drop" tabindex="0" role="button" aria-label="Add screenshots: click, drop images or paste">
+        <strong>Drop screenshots here</strong>, click to choose, or paste (Ctrl+V)
+        <span class="muted small">PNG, JPEG, WebP or GIF · up to {{ o.max_images }} per trade · 10 MB each</span>
+        <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+      </div>
+      <div class="jf-thumbs"></div>
+    </fieldset>
+  </section>
+</template>
+
+
+
+
+<section class="card mkt" id="market" aria-labelledby="mkt-title">
+  <header class="card-head">
+    <h2 id="mkt-title" class="h-ico">{{ navm.icon('chart-line', 'ico ico-head') }}Market context · NSE</h2>
+    <span class="mkt-head"><span id="mkt-status" class="badge badge-off">loading</span><span id="mkt-asof" class="muted small"></span><a class="link-arrow" href="{{ url_for('markets.page') }}">Open Markets{{ navm.icon('arrow-right') }}</a></span>
+  </header>
+  <div id="mkt-error" class="alert alert-warning" hidden></div>
+
+  <dl class="kv risk-status mkt-chips">
+    <div class="risk-status-chip"><dt>Nifty 50</dt><dd id="mkt-nifty">—</dd></div>
+    <div class="risk-status-chip"><dt>Bank Nifty</dt><dd id="mkt-bank">—</dd></div>
+    <div class="risk-status-chip"><dt>Midcap 150</dt><dd id="mkt-mid">—</dd></div>
+    <div class="risk-status-chip"><dt>Smallcap 250</dt><dd id="mkt-small">—</dd></div>
+    <div class="risk-status-chip"><dt>India VIX</dt><dd id="mkt-vix">—</dd></div>
+    <div class="risk-status-chip mkt-breadth-chip"><dt>Breadth · Nifty 500</dt><dd id="mkt-breadth">—</dd>
+      <div class="mkt-ad" role="img" aria-label="Advancing versus declining stocks"><span id="mkt-ad-up"></span><span id="mkt-ad-dn"></span></div></div>
+  </dl>
+
+  <div class="mkt-grid">
+    <div class="mkt-sectors">
+      <div class="mkt-sec-head">
+        <h3 class="or-sub">Sectors against Nifty <span class="count" id="mkt-beating">—</span></h3>
+        <div class="seg" role="group" aria-label="Period">
+          <button type="button" class="seg-btn active" data-range="today" aria-pressed="true">Today</button>
+          <button type="button" class="seg-btn" data-range="w1" aria-pressed="false">1 week</button>
+          <button type="button" class="seg-btn" data-range="m1" aria-pressed="false">1 month</button>
+        </div>
+      </div>
+      <div class="table-wrap mkt-table"><table>
+        <thead><tr><th>Sector</th><th class="num">Move</th><th>Against Nifty</th><th class="num" title="Rank change since the open (by the open's move)">Since open</th><th class="num">Up / down</th><th class="num">P/E</th></tr></thead>
+        <tbody id="mkt-sectors"><tr><td colspan="6" class="muted">Loading NSE data…</td></tr></tbody>
+      </table></div>
+    </div>
+    <aside class="mkt-side">
+      <h3 class="or-sub">Regime at the last close</h3>
+      <p class="mkt-regime-label" id="mkt-regime-label">—</p>
+      <dl class="kv risk-status mkt-regime">
+        <div class="risk-status-chip"><dt>Nifty trend</dt><dd id="mkt-trend">—</dd></div>
+        <div class="risk-status-chip"><dt>Trendiness (10-day)</dt><dd id="mkt-er">—</dd></div>
+        <div class="risk-status-chip"><dt>Volatility (ATR)</dt><dd id="mkt-vol">—</dd></div>
+        <div class="risk-status-chip"><dt>India VIX</dt><dd id="mkt-vixreg">—</dd></div>
+      </dl>
+      <p class="hint" id="mkt-regime-src"></p>
+      <h3 class="or-sub">Calendar</h3>
+      <dl class="kv kv-num mkt-cal">
+        <dt>Next session</dt><dd id="mkt-next">—</dd>
+        <dt>Nifty expiry</dt><dd id="mkt-exp-nifty">—</dd>
+        <dt>Bank Nifty expiry</dt><dd id="mkt-exp-bank">—</dd>
+        <dt>Sensex expiry</dt><dd id="mkt-exp-sensex">—</dd>
+        <dt>Holidays ahead</dt><dd id="mkt-hol">—</dd>
+      </dl>
+      <p class="hint" id="mkt-cal-src"></p>
+    </aside>
+  </div>
+  <p class="hint">Context only, not signals: sector and breadth numbers come from NSE's public index page (refreshed every 15 s while the market is open), the regime from Dhan's daily candles at the last close. The words for trend, trendiness and volatility are descriptive thresholds, not tested rules.</p>
+</section>
+
+<section class="grid-2 dash-ledger">
+  <article class="card">
+    <header class="card-head">
+      <h2>Profile</h2>
+    </header>
+    {% if errors.profile %}<div class="alert alert-error">{{ errors.profile }}</div>{% endif %}
+    <dl class="kv">
+      <dt>Name</dt><dd>{{ dhan.client_name or '—' }}</dd>
+      <dt>Client ID</dt><dd class="mono">{{ profile.get('dhanClientId') or dhan.client_id }}</dd>
+      <dt>UCC</dt><dd class="mono">{{ dhan.ucc or '—' }}</dd>
+      <dt>Active segments</dt><dd>{{ profile.get('activeSegment')|segments }}</dd>
+      <dt>DDPI</dt><dd>{{ status_badge(profile.get('ddpi')) }}</dd>
+      <dt>MTF</dt><dd>{{ status_badge(profile.get('mtf')) }}</dd>
+      <dt>Data API plan</dt>
+      <dd>{{ status_badge(profile.get('dataPlan')) }}
+        {% if profile.get('dataValidity') %}<small class="muted">till {{ profile.get('dataValidity')|when }}</small>{% endif %}
+      </dd>
+      <dt>Token valid till</dt>
+      <dd>{{ (profile.get('tokenValidity') or dhan.expires_at)|when }}</dd>
+    </dl>
+  </article>
+
+  <article class="card">
+    <header class="card-head">
+      <h2>Funds</h2>
+    </header>
+    {% if errors.funds %}<div class="alert alert-error">{{ errors.funds }}</div>{% endif %}
+    <dl class="kv kv-num">
+      <dt>Available balance</dt><dd>{{ funds.get('availabelBalance')|inr }}</dd>
+      <dt>Opening balance (SOD)</dt><dd>{{ funds.get('sodLimit')|inr }}</dd>
+      <dt>Utilised margin</dt><dd>{{ funds.get('utilizedAmount')|inr }}</dd>
+      <dt>Collateral</dt><dd>{{ funds.get('collateralAmount')|inr }}</dd>
+      <dt>Receivable</dt><dd>{{ funds.get('receiveableAmount')|inr }}</dd>
+      <dt>Blocked payout</dt><dd>{{ funds.get('blockedPayoutAmount')|inr }}</dd>
+      <dt>Withdrawable</dt><dd>{{ funds.get('withdrawableBalance')|inr }}</dd>
+    </dl>
+  </article>
+</section>
+
+<section class="card">
+  <header class="card-head">
+    <h2>Holdings <span class="count">{{ holdings|length }}</span></h2>
+    {% if holdings %}<span class="muted">Invested {{ totals.invested|inr }}</span>{% endif %}
+  </header>
+  {% if errors.holdings %}
+    <div class="alert alert-error">{{ errors.holdings }}</div>
+  {% elif not holdings %}
+    <p class="empty">No holdings in your demat account.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Symbol</th><th class="num">Qty</th><th class="num">Available</th>
+            <th class="num">T1</th><th class="num">Avg cost</th><th class="num">Invested</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for h in holdings %}
+            <tr>
+              <td><strong>{{ h.get('tradingSymbol') }}</strong> <small class="muted">{{ h.get('exchange') }}</small></td>
+              <td class="num">{{ h.get('totalQty')|num(0) }}</td>
+              <td class="num">{{ h.get('availableQty')|num(0) }}</td>
+              <td class="num">{{ h.get('t1Qty')|num(0) }}</td>
+              <td class="num">{{ h.get('avgCostPrice')|inr }}</td>
+              <td class="num">{{ ((h.get('totalQty') or 0) * (h.get('avgCostPrice') or 0))|inr }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <header class="card-head">
+    <h2>Positions <span class="count">{{ positions|length }}</span></h2>
+    {% if positions %}
+      <span class="muted">Realised <span class="{{ totals.realized|pnl_class }}">{{ totals.realized|inr }}</span>
+        · Unrealised <span class="{{ totals.unrealized|pnl_class }}">{{ totals.unrealized|inr }}</span></span>
+    {% endif %}
+  </header>
+  {% if errors.positions %}
+    <div class="alert alert-error">{{ errors.positions }}</div>
+  {% elif not positions %}
+    <p class="empty">No open or closed positions today.</p>
+  {% else %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Symbol</th><th>Product</th><th class="num">Net qty</th>
+            <th class="num">Buy</th><th class="num">Sell</th>
+            <th class="num">Realised</th><th class="num">Unrealised</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for p in positions %}
+            <tr>
+              <td><strong>{{ p.get('tradingSymbol') }}</strong> <small class="muted">{{ p.get('exchangeSegment') }}</small></td>
+              <td>{{ p.get('productType') }}</td>
+              <td class="num">{{ p.get('netQty')|num(0) }}</td>
+              <td class="num">{{ p.get('buyQty')|num(0) }} @ {{ p.get('buyAvg')|num }}</td>
+              <td class="num">{{ p.get('sellQty')|num(0) }} @ {{ p.get('sellAvg')|num }}</td>
+              <td class="num {{ p.get('realizedProfit')|pnl_class }}">{{ p.get('realizedProfit')|inr }}</td>
+              <td class="num {{ p.get('unrealizedProfit')|pnl_class }}">{{ p.get('unrealizedProfit')|inr }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% endif %}
+</section>
+<script src="{{ url_for('static', filename='risk-guard.js') }}"></script>
+<script src="{{ url_for('static', filename='analytics.js') }}" defer></script>
+<script src="{{ url_for('static', filename='discipline.js') }}"></script>
+<script src="{{ url_for('static', filename='journal.js') }}"></script>
+<script src="{{ url_for('static', filename='market-context.js') }}"></script>
+{% endblock %}

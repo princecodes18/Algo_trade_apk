@@ -1,0 +1,1364 @@
+//@version=6
+// =====================================================================================
+// ICT concepts: Pine Script port of the Algo_Trading ICT chart (app/ict_engine.py)
+// -------------------------------------------------------------------------------------
+// Rules come from the trading-intelligence skill (TI); where it differs from ict-smc-algo
+// (SA), TI wins. EXT = an explicit extra rule (its threshold is an input below).
+//   FVG          low > high[2] with an up-close middle candle (bearish: mirror) and a gap of
+//                at least 0.5 x ATR(14) (TI). Wicks may probe; a candle BODY closing beyond the
+//                CE (50%) ends it. A close beyond the far edge inverts it (iFVG), which is spent
+//                on a close back through.
+//   Sweep        wick beyond a liquidity level, close back inside (TI Turtle Soup).
+//   Displacement body >= 1.5 x ATR(14), wicks <= 35% of the range (TI).
+//   BOS / MSS    BOS: close beyond the last swing in the trend direction. MSS: sell-side
+//                (buy-side) sweep, then within 10 bars a close beyond the swing high (low) formed
+//                within 30 bars, with an FVG left by the move (TI).
+//   Blocks       order blocks with Mean Threshold, breaker / mitigation blocks, rejection blocks.
+//   Also         BPR, volume imbalance, EQH / EQL, PDH / PDL, opening range 09:15-09:30, ORG /
+//                NWOG, 1st presented FVG + reflections, killzones (IST), premium / discount,
+//                Obsidian setups, HTF key levels, Market Maker models (SA state machine), PO3.
+//   Lifetime     no zone or level outlives the end of the session after the one it formed in.
+// Structure events (BOS, MSS, order blocks, breakers) are drawn one bar after the break so the
+// FVG they need is complete. Confirmed bars only: no lookahead, no repainting.
+// Educational reference only, not financial advice.
+// =====================================================================================
+indicator("ICT concepts (trading-intelligence rules)", shorttitle = "ICT", overlay = true, max_boxes_count = 500, max_lines_count = 500, max_labels_count = 500, max_bars_back = 2000)
+
+// ============================================================ inputs
+G1 = "Sessions & levels"
+showBreaks = input.bool(true, "Session breaks (black dotted)", group = G1)
+showKz     = input.bool(true, "Killzones (IST)", group = G1)
+showLevels = input.bool(true, "PDH / PDL, opening range", group = G1)
+showOrg    = input.bool(true, "Opening range gap / NWOG", group = G1)
+showPd     = input.bool(false, "Premium / discount", group = G1)
+G2 = "Liquidity"
+showLiq    = input.bool(true, "Liquidity: nearest BSL / SSL, EQH / EQL", group = G2)
+liqEach    = input.int(3, "Nearest swing levels per side", minval = 0, maxval = 10, group = G2)
+showSweep  = input.bool(true, "Sweeps (Turtle Soup)", group = G2)
+G3 = "Structure"
+showBos    = input.bool(true, "Break of structure (BOS)", group = G3)
+showMss    = input.bool(true, "Market structure shift (MSS)", group = G3)
+showDisp   = input.bool(true, "Displacement candles", group = G3)
+G4 = "PD arrays"
+showFvg    = input.bool(true, "FVG (BISI / SIBI)", group = G4)
+showFp     = input.bool(true, "1st presented FVG reflections", group = G4)
+showIfvg   = input.bool(true, "Inversion FVG", group = G4)
+showOb     = input.bool(true, "Order blocks", group = G4)
+showBrk    = input.bool(false, "Breaker / mitigation blocks", group = G4)
+showRb     = input.bool(false, "Rejection blocks", group = G4)
+showBpr    = input.bool(false, "Balanced price range", group = G4)
+showVi     = input.bool(false, "Volume imbalance", group = G4)
+G5 = "Higher timeframe & models"
+showHtf    = input.bool(false, "HTF key levels", group = G5)
+showObs    = input.bool(true, "Obsidian setups", group = G5)
+showMm     = input.bool(false, "Market maker models (MMBM / MMSM)", group = G5)
+showPo3    = input.bool(false, "Power of 3", group = G5)
+showSpent  = input.bool(false, "Keep invalidated zones on the chart", group = G5)
+
+GR = "Rules (TI defaults; EXT = extension)"
+atrLen     = input.int(14, "ATR length", minval = 1, group = GR)
+fvgMinAtr  = input.float(0.5, "FVG: gap >= x ATR", minval = 0.0, step = 0.1, group = GR)
+dispAtr    = input.float(1.5, "Displacement: body >= x ATR", minval = 0.1, step = 0.1, group = GR)
+dispWick   = input.float(0.35, "Displacement: wicks <= share of range", minval = 0.0, maxval = 1.0, step = 0.05, group = GR)
+obsWick    = input.float(0.30, "Obsidian displacement: wicks <= share of range", minval = 0.0, maxval = 1.0, step = 0.05, group = GR)
+mssLook    = input.int(30, "MSS: swing formed within bars", minval = 1, group = GR)
+sweepWin   = input.int(10, "MSS / Obsidian: bars from sweep to break", minval = 1, group = GR)
+majorN     = input.int(3, "Major swing: bars each side (EXT)", minval = 2, maxval = 10, group = GR)
+eqTol      = input.float(0.1, "EQH / EQL: tolerance x ATR (EXT)", minval = 0.0, step = 0.05, group = GR)
+eqMax      = input.int(60, "EQH / EQL: max bars apart (EXT)", minval = 2, group = GR)
+bprMax     = input.int(10, "BPR: opposing FVG within bars (EXT)", minval = 1, group = GR)
+viMinAtr   = input.float(0.2, "Volume imbalance: >= x ATR (EXT)", minval = 0.0, step = 0.05, group = GR)
+rbWick     = input.float(0.5, "Rejection block: wick >= share of range (EXT)", minval = 0.0, maxval = 1.0, step = 0.05, group = GR)
+rbWickAtr  = input.float(1.0, "Rejection block: wick >= x ATR (EXT)", minval = 0.0, step = 0.1, group = GR)
+blockMax   = input.int(20, "Breaker: break within bars of the 2nd swing (EXT)", minval = 2, group = GR)
+lifeSess   = input.int(1, "Zone lifetime: sessions after the one it formed in", minval = 0, maxval = 5, group = GR)
+dropGapFvg = input.bool(true, "Ignore FVGs spanning two sessions (up to 1h)", group = GR)
+minRRR     = input.float(2.0, "MM models: minimum reward : risk", minval = 0.1, group = GR)
+ttlHtf     = input.int(2, "MM models: setup expiry (HTF bars)", minval = 1, group = GR)
+poiLook    = input.int(50, "MM models: key level lookback (HTF bars)", minval = 1, group = GR)
+
+GS = "Sessions (exchange time zone)"
+tz      = input.string("Asia/Kolkata", "Time zone", group = GS)
+orSess  = input.session("0915-0930", "Opening range", group = GS)
+fpSess  = input.session("0915-1000", "1st presented FVG window", group = GS)
+kzmSess = input.session("0930-1030", "Morning killzone", group = GS)
+kzdSess = input.session("1130-1300", "Mid-day chop", group = GS)
+kzaSess = input.session("1330-1445", "Afternoon killzone", group = GS)
+
+GH = "Higher timeframe"
+htfAuto   = input.bool(true, "HTF from the matrix (1m>15m, 5m>1h, 15m>4h, 1h>D, 4h>W)", group = GH)
+htfManual = input.timeframe("60", "HTF when not automatic", group = GH)
+
+// ============================================================ colours (white canvas, classic candles)
+// Zone colours avoid the green / red candle hues; bull / bear also differ by label (▲ ▼).
+C_BREAK = #000000
+C_KZM   = #2962ff
+C_KZD   = #9e9e9e
+C_KZA   = #ff6d00
+C_PDHL  = #212121
+C_OR    = #1a237e
+C_ORG   = #37474f
+C_PREM  = #ff6d00
+C_DISC  = #2962ff
+C_EQ    = #616161
+C_LIQ   = #78909c
+C_EQL   = #0277bd
+C_SWEEP = #e65100
+C_BOS   = #455a64
+C_MSS   = #1565c0
+C_DISP  = #000000
+C_FVGB  = #2962ff
+C_FVGS  = #ff6d00
+C_IFVGB = #7b1fa2
+C_IFVGS = #c2185b
+C_OBU   = #00838f
+C_OBD   = #6d4c41
+C_BBB   = #283593
+C_BBS   = #bf360c
+C_RB    = #546e7a
+C_BPR   = #f9a825
+C_VI    = #8d6e63
+C_HTF   = #ffab00
+C_ENTRY = #000000
+C_STOP  = #d50000
+C_TP    = #00a152
+C_MM    = #6200ea
+C_PO3   = #9e9e9e
+
+// ============================================================ types
+type Zone
+    string kind
+    int    dir
+    float  top
+    float  bottom
+    float  mid
+    int    known
+    int    sess
+    box    bx
+    line   ml
+    bool   violated = false
+    int    formT = na
+
+type FvgRec
+    int   mid
+    int   dir
+    float top
+    float bottom
+    int   known
+
+type Level
+    string kind
+    int    dir
+    float  price
+    int    left
+    int    start
+    int    sess
+    int    life
+    bool   major = false
+    line   ln
+    label  lb
+
+type Watch
+    int   dir
+    float pm
+    int   im
+    int   i2
+    bool  swept
+    int   deadline
+
+type Obs
+    int   dir
+    int   j
+    float lvl
+    int   brk = na
+
+type Setup
+    int   dir
+    float entry
+    float stop
+    float tp1
+    float extreme
+    int   known
+    int   filled = na
+    line  lE
+    line  lS
+    line  lT1
+    line  lT2
+    label lb
+
+type Poi
+    float level
+    float floor
+    bool  bull
+    bool  isFvg
+    int   born
+    bool  fresh = true
+
+type MM
+    int    dir
+    int    state = 0
+    float  poiFloor
+    float  target
+    float  extreme
+    int    tapBar
+    int    tapHtf
+    int    eligibleTime
+    bool   firedIfvg = false
+    bool   firedCisd = false
+    bool   firedMss = false
+    float  entry
+    float  stop
+    float  trail
+    int    entryBar
+    line   lnTarget
+    box    bxRisk
+    box    bxReward
+
+// ============================================================ per-bar series
+float atrP  = ta.sma(ta.tr(true), atrLen)[1]        // ATR of the previous bars (current bar excluded)
+float body  = math.abs(close - open)
+float rng   = high - low
+float wickR = rng > 0 ? (rng - body) / rng : 1.0
+bool  dispUp = not na(atrP) and close > open and body >= dispAtr * atrP and wickR <= dispWick
+bool  dispDn = not na(atrP) and close < open and body >= dispAtr * atrP and wickR <= dispWick
+
+bool intra   = timeframe.isintraday
+bool lowTf   = intra and timeframe.in_seconds() <= 900     // opening range, killzones, 1st FVG, PO3, Obsidian
+bool gapTf   = intra and timeframe.in_seconds() <= 3600    // FVGs spanning two sessions dropped up to 1h
+int  dayT    = time("D")
+bool newSess = bar_index == 0 or dayT != dayT[1]
+bool newWeek = bar_index > 0 and time("W") != time("W")[1]
+var int sessIdx = 0
+if newSess and bar_index > 0
+    sessIdx += 1
+
+bool inOr  = not na(time(timeframe.period, orSess, tz))
+bool inFp  = not na(time(timeframe.period, fpSess, tz))
+bool inKzM = not na(time(timeframe.period, kzmSess, tz))
+bool inKzD = not na(time(timeframe.period, kzdSess, tz))
+bool inKzA = not na(time(timeframe.period, kzaSess, tz))
+
+bgcolor(showKz and lowTf and inKzM ? color.new(C_KZM, 94) : na, title = "Morning killzone")
+bgcolor(showKz and lowTf and inKzD ? color.new(C_KZD, 93) : na, title = "Mid-day chop")
+bgcolor(showKz and lowTf and inKzA ? color.new(C_KZA, 94) : na, title = "Afternoon killzone")
+plotshape(showDisp and dispUp and barstate.isconfirmed, "Displacement up", shape.diamond, location.belowbar, C_DISP, size = size.tiny)
+plotshape(showDisp and dispDn and barstate.isconfirmed, "Displacement down", shape.diamond, location.abovebar, C_DISP, size = size.tiny)
+
+// ============================================================ higher timeframe (closed bars only)
+f_htfTf() =>
+    int s = timeframe.in_seconds()
+    s <= 60 ? "15" : s <= 300 ? "60" : s <= 900 ? "240" : s <= 3600 ? "D" : s <= 14400 ? "W" : "M"
+
+string htf = htfAuto ? f_htfTf() : htfManual
+string htfName = htf == "15" ? "15m" : htf == "60" ? "1h" : htf == "240" ? "4h" : htf
+
+// Every value refers to CLOSED HTF bars ([1] = last closed bar), read with lookahead_on.
+f_htfData(float minAtr, int aLen) =>
+    float trA = ta.sma(ta.tr(true), aLen)
+    bool  ph  = high[2] > high[3] and high[2] > high[1]
+    bool  pl  = low[2] < low[3] and low[2] < low[1]
+    float refA = nz(trA[2], 1e10)
+    bool  bF  = low[1] > high[3] and close[2] > open[2] and low[1] - high[3] >= minAtr * refA
+    bool  sF  = high[1] < low[3] and close[2] < open[2] and low[3] - high[1] >= minAtr * refA
+    [ph ? high[2] : na, pl ? low[2] : na, time[2], bF, sF, high[3], low[3], high[1], low[1], time[3], close[1], time[1]]
+
+[hPH, hPL, hPivT, hBullF, hBearF, hH3, hL3, hH1, hL1, hT3, hC1, hT1] = request.security(syminfo.tickerid, htf, f_htfData(fvgMinAtr, atrLen), lookahead = barmerge.lookahead_on)
+bool htfNew = not na(hT1) and hT1 != nz(hT1[1])
+
+// ============================================================ helpers
+f_tag(int x, float y, string txt, color c, bool below) =>
+    label.new(x, y, txt, style = below ? label.style_label_up : label.style_label_down, color = c, textcolor = color.white, size = size.tiny)
+
+f_note(int x, float y, string txt, color c) =>
+    label.new(x, y, txt, style = label.style_none, textcolor = c, size = size.tiny)
+
+f_zone(string kind, int dir, float top, float bottom, float mid, int left, int known, int sess, color c, int fillT, int bordT, string bstyle, int bw, string txt, bool ce, bool show) =>
+    box bx = show ? box.new(left, top, bar_index, bottom, border_color = color.new(c, bordT), border_width = bw, border_style = bstyle, extend = extend.right, bgcolor = color.new(c, fillT), text = txt, text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_left, text_valign = text.align_top) : na
+    line ml = show and ce ? line.new(left, mid, bar_index, mid, extend = extend.right, color = color.new(c, 25), style = line.style_dotted) : na
+    Zone.new(kind, dir, top, bottom, mid, known, sess, bx, ml)
+
+// end a zone drawn with bar-index x coordinates
+f_endZone(Zone z, int right, bool invalid) =>
+    if invalid and not showSpent
+        box.delete(z.bx)
+        line.delete(z.ml)
+    else
+        if not na(z.bx)
+            box.set_right(z.bx, right)
+            box.set_extend(z.bx, extend.none)
+        if not na(z.ml)
+            line.set_x2(z.ml, right)
+            line.set_extend(z.ml, extend.none)
+    true
+
+// end a zone drawn with time x coordinates (HTF zones)
+f_endZoneT(Zone z, int rightTime, bool invalid) =>
+    if invalid and not showSpent
+        box.delete(z.bx)
+    else if not na(z.bx)
+        box.set_right(z.bx, rightTime)
+        box.set_extend(z.bx, extend.none)
+    true
+
+f_level(string kind, int dir, float price, int left, int start, int sess, int life, bool show, color c, string st, int w, string txt) =>
+    line  ln = show ? line.new(left, price, bar_index, price, extend = extend.right, color = c, style = st, width = w) : na
+    label lb = show and txt != "" ? label.new(left, price, txt, style = label.style_none, textcolor = c, size = size.tiny) : na
+    Level.new(kind, dir, price, left, start, sess, life, false, ln, lb)
+
+f_endLevel(Level l, int right, bool hide) =>
+    if hide
+        line.delete(l.ln)
+        label.delete(l.lb)
+    else if not na(l.ln)
+        line.set_x2(l.ln, right)
+        line.set_extend(l.ln, extend.none)
+    true
+
+// Market maker model step: the ict-smc-algo state machine (long dir = 1, mirror dir = -1).
+// state 0 = scanning for a fresh HTF key-level tap, 1 = awaiting LTF confirmation, 2 = in trade
+f_mmStep(MM m, bool tapped, float tapFloor, bool sigIfvg, bool sigCisd, bool sigMss, float tgt, int tgtT, int htfCount, bool htfClosed, float htfClose, float swing, int swingBar) =>
+    int d = m.dir
+    string nm = d == 1 ? "MMBM" : "MMSM"
+    if m.state == 2
+        if bar_index > m.entryBar
+            float exitPx = na
+            string why = ""
+            if (d == 1 and low <= m.stop) or (d == -1 and high >= m.stop)
+                exitPx := d == 1 ? math.min(open, m.stop) : math.max(open, m.stop)
+                why := "stop"
+            else if (d == 1 and high >= m.target) or (d == -1 and low <= m.target)
+                exitPx := d == 1 ? math.max(open, m.target) : math.min(open, m.target)
+                why := "target"
+            else if (d == 1 and close < m.trail) or (d == -1 and close > m.trail)
+                exitPx := close
+                why := d == 1 ? "close below protected low" : "close above protected high"
+            if not na(m.bxRisk)
+                box.set_right(m.bxRisk, bar_index)
+            if not na(m.bxReward)
+                box.set_right(m.bxReward, bar_index)
+            if not na(exitPx)
+                float r = d * (exitPx - m.entry) / math.abs(m.entry - m.stop)
+                f_tag(bar_index, d == 1 ? high : low, nm + " exit " + why + " (" + (r >= 0 ? "+" : "") + str.tostring(r, "#.##") + "R)", C_MM, d == -1)
+                if not na(m.lnTarget)
+                    line.set_x2(m.lnTarget, time)
+                    line.set_extend(m.lnTarget, extend.none)
+                m.state := 0
+            else if not na(swing) and swingBar > m.entryBar and ((d == 1 and swing > m.trail) or (d == -1 and swing < m.trail))
+                m.trail := swing
+    else
+        if m.state == 0 and tapped and not na(tgt) and ((d == 1 and tgt > close) or (d == -1 and tgt < close))
+            m.state := 1
+            m.poiFloor := tapFloor
+            m.target := tgt
+            m.extreme := d == 1 ? low : high
+            m.tapBar := bar_index
+            m.tapHtf := htfCount
+            m.eligibleTime := tgtT
+            m.firedIfvg := false
+            m.firedCisd := false
+            m.firedMss := false
+            f_tag(bar_index, d == 1 ? low : high, nm + " tap", C_MM, d == 1)
+            m.lnTarget := line.new(tgtT, tgt, time, tgt, xloc = xloc.bar_time, extend = extend.right, color = C_MM, style = line.style_dashed)
+            label.new(tgtT, tgt, nm + " target (failed swing)", xloc = xloc.bar_time, style = label.style_none, textcolor = C_MM, size = size.tiny)
+        if m.state == 1
+            m.extreme := d == 1 ? math.min(m.extreme, low) : math.max(m.extreme, high)
+            string drop = ""
+            if htfClosed and ((d == 1 and htfClose < m.poiFloor) or (d == -1 and htfClose > m.poiFloor))
+                drop := "invalidated: HTF close through level"
+            else if (d == 1 and high >= m.target) or (d == -1 and low <= m.target)
+                drop := "invalidated: target before entry"
+            else
+                string model = ""
+                if sigIfvg and not m.firedIfvg
+                    m.firedIfvg := true
+                    model := "iFVG"
+                else if sigCisd and not m.firedCisd
+                    m.firedCisd := true
+                    model := "CISD"
+                else if sigMss and not m.firedMss
+                    m.firedMss := true
+                    model := "MSS+FVG"
+                if model != ""
+                    float risk = d * (close - m.extreme)
+                    float rrr = risk > 0 ? d * (m.target - close) / risk : 0.0
+                    if rrr >= minRRR
+                        m.state := 2
+                        m.entry := close
+                        m.stop := m.extreme
+                        m.trail := m.extreme
+                        m.entryBar := bar_index
+                        f_tag(bar_index, d == 1 ? low : high, nm + " " + model + " entry", C_MM, d == 1)
+                        m.bxReward := box.new(bar_index, math.max(close, m.target), bar_index + 1, math.min(close, m.target), border_color = color.new(C_TP, 40), bgcolor = color.new(C_TP, 86))
+                        m.bxRisk := box.new(bar_index, math.max(close, m.extreme), bar_index + 1, math.min(close, m.extreme), border_color = color.new(C_STOP, 40), bgcolor = color.new(C_STOP, 86))
+                        alert(syminfo.ticker + " " + nm + " " + model + " entry at " + str.tostring(close), alert.freq_once_per_bar_close)
+                if m.state == 1 and htfClosed and htfCount - m.tapHtf >= ttlHtf
+                    drop := "expired"
+            if drop != ""
+                f_note(bar_index, d == 1 ? low : high, nm + " " + drop, C_PO3)
+                if not na(m.lnTarget)
+                    line.set_x2(m.lnTarget, time)
+                    line.set_extend(m.lnTarget, extend.none)
+                m.state := 0
+    m.state
+
+// ============================================================ state
+var array<Zone>   fvgs     = array.new<Zone>()      // active FVGs (box live, or violated and watched for inversion)
+var array<Zone>   zones    = array.new<Zone>()      // iFVG, OB, breaker, rejection, BPR, VI
+var array<Zone>   htfZones = array.new<Zone>()      // HTF FVGs (time coordinates)
+var array<FvgRec> fvgHist  = array.new<FvgRec>()    // recent FVGs for MSS / OB / breaker / BPR / Obsidian
+var array<Level>  levels   = array.new<Level>()     // swing, EQH / EQL, PDH / PDL, ORH / ORL
+var array<Level>  htfLvls  = array.new<Level>()     // HTF swings (time coordinates)
+var array<int>    sslBar   = array.new<int>()       // bars of sell-side sweeps
+var array<int>    bslBar   = array.new<int>()       // bars of buy-side sweeps
+var array<int>    shBars   = array.new<int>()
+var array<float>  shPrices = array.new<float>()
+var array<int>    slBars   = array.new<int>()
+var array<float>  slPrices = array.new<float>()
+var array<Watch>  watches  = array.new<Watch>()     // breaker / mitigation candidates
+var array<Obs>    obsW     = array.new<Obs>()       // Obsidian watches
+var array<int>    obsNew   = array.new<int>()       // Obsidian sweeps found this bar (direction)
+var array<Setup>  setups   = array.new<Setup>()
+var array<line>   fpLines  = array.new<line>()      // 1st presented FVG reflections (this session)
+var array<line>   breaks   = array.new<line>()
+var array<line>   nearLn   = array.new<line>()
+var array<label>  nearLb   = array.new<label>()
+var array<Poi>    pois     = array.new<Poi>()
+var MM mmB = MM.new(dir = 1)
+var MM mmS = MM.new(dir = -1)
+
+var float shP = na        // structure: most recent unbroken swing high
+var int   shB = na
+var float slP = na
+var int   slB = na
+var int   trend = 0
+var float lastSHp = na    // most recent confirmed swing high (Obsidian internal swing)
+var int   lastSHb = na
+var float lastSLp = na
+var int   lastSLb = na
+var float pHp = na        // previous swing high / low (equal highs / lows, breakers)
+var int   pHb = na
+var float pLp = na
+var int   pLb = na
+var Level eqhLevel = na
+var int   eqhLast = na
+var Level eqlLevel = na
+var int   eqlLast = na
+var int   lastObsUp = na
+var int   lastObsDn = na
+
+var float sessH = na
+var float sessL = na
+var float todayPdh = na
+var float todayPdl = na
+var float orH = na
+var float orL = na
+var int   orStart = na
+var bool  orDone = false
+var bool  fpDone = false
+var box   orgBox = na
+var line  orgCe = na
+var int   po3Stage = 3
+var bool  po3Bull = false
+var int   po3ManBar = na
+
+var int   htfBars = 0
+var float lastHtfHigh = na
+var int   lastHtfHighT = na
+var float lastHtfLow = na
+var int   lastHtfLowT = na
+var float pdHi = na
+var int   pdHiT = na
+var float pdLo = na
+var int   pdLoT = na
+var box   pdPrem = na
+var box   pdDisc = na
+var line  pdEq = na
+
+// CISD blocks (Market Maker entry model): runs of >= 2 down-close / up-close candles
+var int   dnLen = 0
+var float dnMaxOpen = na
+var int   dnStartT = na
+var float bullBlockTop = na
+var int   bullBlockT = na
+var bool  bullCisdArm = false
+var int   upLen = 0
+var float upMinOpen = na
+var int   upStartT = na
+var float bearBlockBot = na
+var int   bearBlockT = na
+var bool  bearCisdArm = false
+
+// ============================================================ bar processing (confirmed bars only)
+if barstate.isconfirmed
+    // ---------------- 1. new session: breaks, previous-day levels, ORG, lifetime expiry
+    if newSess
+        int endBar = bar_index - 1
+        int endT = nz(time[1], time)
+        if bar_index > 0
+            if showBreaks and intra
+                array.push(breaks, line.new(bar_index, low, bar_index, high, extend = extend.both, color = C_BREAK, style = line.style_dotted, width = 1))
+                if array.size(breaks) > 150
+                    line.delete(array.shift(breaks))
+            // zones and levels past their lifetime end at the previous session's last bar
+            if array.size(fvgs) > 0
+                for k = array.size(fvgs) - 1 to 0
+                    Zone z = array.get(fvgs, k)
+                    if sessIdx > z.sess + lifeSess
+                        if not z.violated
+                            f_endZone(z, endBar, false)
+                        array.remove(fvgs, k)
+            if array.size(zones) > 0
+                for k = array.size(zones) - 1 to 0
+                    Zone z = array.get(zones, k)
+                    if sessIdx > z.sess + lifeSess
+                        f_endZone(z, endBar, false)
+                        array.remove(zones, k)
+            if array.size(htfZones) > 0
+                for k = array.size(htfZones) - 1 to 0
+                    Zone z = array.get(htfZones, k)
+                    if sessIdx > z.sess + lifeSess
+                        f_endZoneT(z, endT, false)
+                        array.remove(htfZones, k)
+            if array.size(levels) > 0
+                for k = array.size(levels) - 1 to 0
+                    Level l = array.get(levels, k)
+                    if sessIdx > l.sess + l.life
+                        f_endLevel(l, endBar, false)
+                        array.remove(levels, k)
+            if array.size(htfLvls) > 0
+                for k = array.size(htfLvls) - 1 to 0
+                    Level l = array.get(htfLvls, k)
+                    if sessIdx > l.sess + l.life
+                        if not na(l.ln)
+                            line.set_x2(l.ln, endT)
+                            line.set_extend(l.ln, extend.none)
+                        array.remove(htfLvls, k)
+            if array.size(setups) > 0
+                for k = array.size(setups) - 1 to 0
+                    Setup s = array.get(setups, k)
+                    for ln in array.from(s.lE, s.lS, s.lT1, s.lT2)
+                        if not na(ln)
+                            line.set_x2(ln, endBar)
+                            line.set_extend(ln, extend.none)
+                    array.remove(setups, k)
+            array.clear(obsW)
+            if array.size(fpLines) > 0
+                for ln in fpLines
+                    line.set_x2(ln, endBar)
+                    line.set_extend(ln, extend.none)
+                array.clear(fpLines)
+            if not na(orgBox)
+                box.set_right(orgBox, endBar)
+                box.set_extend(orgBox, extend.none)
+                line.set_x2(orgCe, endBar)
+                line.set_extend(orgCe, extend.none)
+                orgBox := na
+                orgCe := na
+            // previous session high / low live through this session
+            todayPdh := sessH
+            todayPdl := sessL
+            if not na(sessH)
+                array.push(levels, f_level("PDH", 1, sessH, bar_index, bar_index, sessIdx, 0, showLevels, C_PDHL, line.style_solid, 2, "PDH"))
+                array.push(levels, f_level("PDL", -1, sessL, bar_index, bar_index, sessIdx, 0, showLevels, C_PDHL, line.style_solid, 2, "PDL"))
+            // opening range gap (TI model 3): previous close vs this open, CE = 50%
+            if showOrg and open != close[1]
+                float gh = math.max(open, close[1])
+                float gl = math.min(open, close[1])
+                float gce = (gh + gl) / 2
+                orgBox := box.new(bar_index, gh, bar_index, gl, border_color = color.new(C_ORG, 20), border_style = line.style_dashed, extend = extend.right, bgcolor = color.new(C_ORG, 95), text = (newWeek ? "NWOG" : "ORG") + " CE " + str.tostring(gce, format.mintick), text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_left, text_valign = text.align_top)
+                orgCe := line.new(bar_index, gce, bar_index, gce, extend = extend.right, color = color.new(C_ORG, 20), style = line.style_dotted)
+        sessH := high
+        sessL := low
+        orH := na
+        orL := na
+        orStart := bar_index
+        orDone := false
+        fpDone := false
+        po3Stage := 3
+    else
+        sessH := math.max(sessH, high)
+        sessL := math.min(sessL, low)
+
+    // ---------------- 2. opening range 09:15-09:30 (TI) -> ORH / ORL levels, PO3 accumulation
+    if lowTf
+        if inOr
+            orH := na(orH) ? high : math.max(orH, high)
+            orL := na(orL) ? low : math.min(orL, low)
+        else if not orDone and not na(orH)
+            orDone := true
+            array.push(levels, f_level("ORH", 1, orH, orStart, bar_index, sessIdx, 0, showLevels, C_OR, line.style_dotted, 1, "ORH"))
+            array.push(levels, f_level("ORL", -1, orL, orStart, bar_index, sessIdx, 0, showLevels, C_OR, line.style_dotted, 1, "ORL"))
+            if showPo3
+                box.new(orStart, orH, bar_index - 1, orL, border_color = color.new(C_PO3, 30), border_style = line.style_dashed, bgcolor = color.new(C_PO3, 92), text = "PO3 accumulation (opening range)", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_left, text_valign = text.align_top)
+            po3Stage := 1
+
+    // ---------------- 3. liquidity taken: sweep (close back inside) or acceptance
+    if array.size(levels) > 0
+        for k = array.size(levels) - 1 to 0
+            Level l = array.get(levels, k)
+            if bar_index >= l.start
+                bool taken = l.dir == 1 ? high > l.price : low < l.price
+                if taken
+                    bool swept = l.dir == 1 ? close < l.price : close > l.price
+                    bool keyLvl = l.kind != "swing"
+                    if swept
+                        if l.dir == 1
+                            array.push(bslBar, bar_index)
+                        else
+                            array.push(sslBar, bar_index)
+                        // a swing is "major" only once its right-hand bars closed
+                        bool majorKnown = l.major and bar_index >= l.left + majorN
+                        if showSweep and (keyLvl or majorKnown)
+                            if keyLvl
+                                label.new(bar_index, l.dir == 1 ? high : low, l.kind + " sweep", style = l.dir == 1 ? label.style_label_down : label.style_label_up, color = C_SWEEP, textcolor = color.white, size = size.tiny)
+                            else
+                                label.new(bar_index, l.dir == 1 ? high : low, "", style = l.dir == 1 ? label.style_triangledown : label.style_triangleup, color = C_SWEEP, size = size.tiny)
+                        bool obsKind = l.dir == -1 ? (l.kind == "PDL" or l.kind == "ORL" or l.kind == "EQL") : (l.kind == "PDH" or l.kind == "ORH" or l.kind == "EQH")
+                        if showObs and lowTf and inKzM and obsKind
+                            array.push(obsNew, l.dir == -1 ? 1 : -1)
+                    f_endLevel(l, bar_index, (l.kind == "EQH" or l.kind == "EQL") and not showSpent)
+                    array.remove(levels, k)
+    if array.size(sslBar) > 300
+        array.shift(sslBar)
+    if array.size(bslBar) > 300
+        array.shift(bslBar)
+
+    // ---------------- 4. new FVG (TI): candle 1 = bar_index-2, middle = bar_index-1, candle 3 = now
+    bool fvgSessOk = not dropGapFvg or not gapTf or sessIdx == sessIdx[2]
+    bool newBull = bar_index >= 2 and fvgSessOk and not na(atrP) and low > high[2] and close[1] > open[1] and low - high[2] >= fvgMinAtr * atrP
+    bool newBear = bar_index >= 2 and fvgSessOk and not na(atrP) and high < low[2] and close[1] < open[1] and low[2] - high >= fvgMinAtr * atrP
+    if newBull or newBear
+        int   fd   = newBull ? 1 : -1
+        float ftop = newBull ? low : low[2]
+        float fbot = newBull ? high[2] : high
+        float fce  = (ftop + fbot) / 2
+        bool  first = lowTf and inFp[1] and not fpDone
+        if first
+            fpDone := true
+        string ftxt = (first ? "1st FVG " : "") + (fd == 1 ? "BISI" : "SIBI")
+        Zone fz = f_zone("fvg", fd, ftop, fbot, fce, bar_index - 2, bar_index, sessIdx, fd == 1 ? C_FVGB : C_FVGS, 87, 40, line.style_solid, first ? 2 : 1, ftxt, true, showFvg)
+        fz.formT := time[1]
+        array.push(fvgs, fz)
+        FvgRec rec = FvgRec.new(bar_index - 1, fd, ftop, fbot, bar_index)
+        // balanced price range: overlap with an opposing FVG formed within bprMax bars
+        if showBpr and array.size(fvgHist) > 0
+            for k = array.size(fvgHist) - 1 to 0
+                FvgRec f = array.get(fvgHist, k)
+                if rec.mid - f.mid > bprMax
+                    break
+                if f.dir != fd
+                    float blo = math.max(f.bottom, fbot)
+                    float bhi = math.min(f.top, ftop)
+                    if bhi > blo
+                        array.push(zones, f_zone("bpr", fd, bhi, blo, (bhi + blo) / 2, f.mid - 1, bar_index, sessIdx, C_BPR, 80, 15, line.style_solid, 1, fd == 1 ? "BPR ▲" : "BPR ▼", true, true))
+        array.push(fvgHist, rec)
+        if array.size(fvgHist) > 200
+            array.shift(fvgHist)
+        // 1st presented FVG reflections (TI model 2)
+        if first and showFp
+            float hgt = ftop - fbot
+            for mult in array.from(1.0, 2.0, 2.5)
+                float rpx = fd == 1 ? ftop + mult * hgt : fbot - mult * hgt
+                array.push(fpLines, line.new(bar_index, rpx, bar_index + 1, rpx, extend = extend.right, color = C_FVGB, style = line.style_dotted))
+                f_note(bar_index, rpx, str.tostring(mult) + "x reflection", C_FVGB)
+
+    // ---------------- 5. zone lifecycles on this bar
+    int invUpT = na    // formation time of the newest bearish FVG closed above on this bar (iFVG ▲)
+    int invDnT = na
+    if array.size(fvgs) > 0
+        for k = array.size(fvgs) - 1 to 0
+            Zone f = array.get(fvgs, k)
+            if bar_index > f.known
+                if not f.violated and (f.dir == 1 ? close < f.mid : close > f.mid)
+                    f.violated := true
+                    f_endZone(f, bar_index, true)
+                if f.dir == 1 ? close < f.bottom : close > f.top
+                    bool strong = f.dir == 1 ? dispDn : dispUp
+                    string itxt = (f.dir == 1 ? "iFVG ▼" : "iFVG ▲") + (strong ? " disp" : "")
+                    array.push(zones, f_zone("ifvg", -f.dir, f.top, f.bottom, f.mid, bar_index, bar_index, sessIdx, f.dir == 1 ? C_IFVGS : C_IFVGB, 90, 20, line.style_dashed, 1, itxt, true, showIfvg))
+                    int formT = f.formT
+                    if f.dir == -1
+                        invUpT := na(invUpT) ? formT : math.max(invUpT, formT)
+                    else
+                        invDnT := na(invDnT) ? formT : math.max(invDnT, formT)
+                    array.remove(fvgs, k)
+    if array.size(zones) > 0
+        for k = array.size(zones) - 1 to 0
+            Zone z = array.get(zones, k)
+            if bar_index > z.known
+                bool bad = switch z.kind
+                    "ifvg" => z.dir == 1 ? close < z.bottom : close > z.top
+                    "ob"   => z.dir == 1 ? close < z.mid : close > z.mid
+                    => z.dir == 1 ? close < z.bottom : close > z.top
+                if bad
+                    f_endZone(z, bar_index, true)
+                    array.remove(zones, k)
+    if array.size(htfZones) > 0
+        for k = array.size(htfZones) - 1 to 0
+            Zone z = array.get(htfZones, k)
+            if z.dir == 1 ? close < z.mid : close > z.mid
+                f_endZoneT(z, time, true)
+                array.remove(htfZones, k)
+
+    // ---------------- 6. structure, one bar late (break bar t = bar_index - 1)
+    bool mssUpNow = false
+    bool mssDnNow = false
+    int  mssUpSweep = na
+    int  mssDnSweep = na
+    if bar_index >= 3
+        int t = bar_index - 1
+        // ----- break above the most recent swing high
+        if not na(shP) and close[1] > shP
+            string kindU = trend == 1 ? "BOS" : ""
+            int swU = na
+            int mssKnownU = na
+            if trend != 1 and t - shB <= mssLook
+                if array.size(sslBar) > 0
+                    for q = array.size(sslBar) - 1 to 0
+                        int sb = array.get(sslBar, q)
+                        if sb >= t
+                            continue
+                        if sb <= shB or t - sb > sweepWin
+                            break
+                        swU := sb
+                        break
+                if not na(swU) and array.size(fvgHist) > 0
+                    for q = 0 to array.size(fvgHist) - 1
+                        FvgRec f = array.get(fvgHist, q)
+                        if f.dir == 1 and f.mid >= swU and f.mid <= t
+                            mssKnownU := f.known
+                            kindU := "MSS"
+                            break
+            trend := 1
+            if kindU != ""
+                // leg origin = lowest low between the broken swing and the break
+                int oU = shB
+                if t - shB <= 300
+                    float lowestU = low[bar_index - shB]
+                    for j = shB to t
+                        float lj = low[bar_index - j]
+                        if lj < lowestU
+                            lowestU := lj
+                            oU := j
+                int legKnownU = na
+                if array.size(fvgHist) > 0
+                    for q = 0 to array.size(fvgHist) - 1
+                        FvgRec f = array.get(fvgHist, q)
+                        if f.dir == 1 and f.mid > oU and f.mid <= t
+                            legKnownU := f.known
+                            break
+                int knownU = math.max(t, nz(legKnownU, t), nz(mssKnownU, t))
+                if (kindU == "MSS" and showMss) or (kindU == "BOS" and showBos)
+                    color lcU = kindU == "MSS" ? C_MSS : C_BOS
+                    line.new(shB, shP, t, shP, color = lcU, width = kindU == "MSS" ? 2 : 1)
+                    f_note(t, shP, kindU + " ▲", lcU)
+                if kindU == "MSS"
+                    mssUpNow := true
+                    mssUpSweep := swU
+                    alert(syminfo.ticker + " MSS ▲ above " + str.tostring(shP, format.mintick), alert.freq_once_per_bar_close)
+                // order block: lowest down-close candle around the leg origin (needs a leg FVG)
+                if showOb and not na(legKnownU) and t - shB <= 300
+                    int jFrom = math.max(shB, oU - 2)
+                    int jTo = math.min(oU + 2, t - 1)
+                    int jBest = na
+                    float lBest = na
+                    if jTo >= jFrom
+                        for j = jFrom to jTo
+                            int offj = bar_index - j
+                            if close[offj] < open[offj] and (na(lBest) or low[offj] <= lBest)
+                                lBest := low[offj]
+                                jBest := j
+                    if not na(jBest)
+                        int ob = bar_index - jBest
+                        float mtU = (open[ob] + close[ob]) / 2
+                        Zone zU = f_zone("ob", 1, high[ob], low[ob], mtU, jBest, knownU, sessIdx[bar_index - knownU], C_OBU, 86, 20, line.style_solid, 1, "+OB", true, true)
+                        if knownU < bar_index and close < mtU
+                            f_endZone(zU, bar_index, true)
+                        else
+                            array.push(zones, zU)
+            shP := na
+            shB := na
+        // ----- break below the most recent swing low (mirror)
+        if not na(slP) and close[1] < slP
+            string kindD = trend == -1 ? "BOS" : ""
+            int swD = na
+            int mssKnownD = na
+            if trend != -1 and t - slB <= mssLook
+                if array.size(bslBar) > 0
+                    for q = array.size(bslBar) - 1 to 0
+                        int sb = array.get(bslBar, q)
+                        if sb >= t
+                            continue
+                        if sb <= slB or t - sb > sweepWin
+                            break
+                        swD := sb
+                        break
+                if not na(swD) and array.size(fvgHist) > 0
+                    for q = 0 to array.size(fvgHist) - 1
+                        FvgRec f = array.get(fvgHist, q)
+                        if f.dir == -1 and f.mid >= swD and f.mid <= t
+                            mssKnownD := f.known
+                            kindD := "MSS"
+                            break
+            trend := -1
+            if kindD != ""
+                int oD = slB
+                if t - slB <= 300
+                    float highestD = high[bar_index - slB]
+                    for j = slB to t
+                        float hj = high[bar_index - j]
+                        if hj > highestD
+                            highestD := hj
+                            oD := j
+                int legKnownD = na
+                if array.size(fvgHist) > 0
+                    for q = 0 to array.size(fvgHist) - 1
+                        FvgRec f = array.get(fvgHist, q)
+                        if f.dir == -1 and f.mid > oD and f.mid <= t
+                            legKnownD := f.known
+                            break
+                int knownD = math.max(t, nz(legKnownD, t), nz(mssKnownD, t))
+                if (kindD == "MSS" and showMss) or (kindD == "BOS" and showBos)
+                    color lcD = kindD == "MSS" ? C_MSS : C_BOS
+                    line.new(slB, slP, t, slP, color = lcD, width = kindD == "MSS" ? 2 : 1)
+                    f_note(t, slP, kindD + " ▼", lcD)
+                if kindD == "MSS"
+                    mssDnNow := true
+                    mssDnSweep := swD
+                    alert(syminfo.ticker + " MSS ▼ below " + str.tostring(slP, format.mintick), alert.freq_once_per_bar_close)
+                if showOb and not na(legKnownD) and t - slB <= 300
+                    int jFrom = math.max(slB, oD - 2)
+                    int jTo = math.min(oD + 2, t - 1)
+                    int jBest = na
+                    float hBest = na
+                    if jTo >= jFrom
+                        for j = jFrom to jTo
+                            int offj = bar_index - j
+                            if close[offj] > open[offj] and (na(hBest) or high[offj] >= hBest)
+                                hBest := high[offj]
+                                jBest := j
+                    if not na(jBest)
+                        int ob = bar_index - jBest
+                        float mtD = (open[ob] + close[ob]) / 2
+                        Zone zD = f_zone("ob", -1, high[ob], low[ob], mtD, jBest, knownD, sessIdx[bar_index - knownD], C_OBD, 86, 20, line.style_solid, 1, "-OB", true, true)
+                        if knownD < bar_index and close > mtD
+                            f_endZone(zD, bar_index, true)
+                        else
+                            array.push(zones, zD)
+            slP := na
+            slB := na
+
+    // ---------------- 7. breaker / mitigation candidates break (bar t = bar_index - 1)
+    if array.size(watches) > 0 and bar_index >= 1
+        int tb = bar_index - 1
+        for k = array.size(watches) - 1 to 0
+            Watch w = array.get(watches, k)
+            if tb < w.i2 + 2
+                continue
+            if tb > w.deadline
+                array.remove(watches, k)
+                continue
+            bool brk = w.dir == 1 ? close[1] > w.pm : close[1] < w.pm
+            if brk
+                array.remove(watches, k)
+                int fk = na
+                if array.size(fvgHist) > 0
+                    for q = 0 to array.size(fvgHist) - 1
+                        FvgRec f = array.get(fvgHist, q)
+                        if f.dir == w.dir and f.mid > w.i2 and f.mid <= tb
+                            fk := f.known
+                            break
+                if not na(fk)
+                    int x = na
+                    int xTo = math.min(w.im + 2, w.i2 - 1)
+                    if xTo >= w.im
+                        for j = w.im to xTo
+                            int offx = bar_index - j
+                            if w.dir == 1 ? close[offx] < open[offx] : close[offx] > open[offx]
+                                x := j
+                                break
+                    if not na(x)
+                        int ox = bar_index - x
+                        float btop = high[ox]
+                        float bbot = low[ox]
+                        int bknown = math.max(tb, fk)
+                        string bname = w.swept ? (w.dir == 1 ? "+BB" : "-BB") : (w.dir == 1 ? "+MB" : "-MB")
+                        Zone bz = f_zone("brk", w.dir, btop, bbot, (btop + bbot) / 2, x, bknown, sessIdx[bar_index - bknown], w.dir == 1 ? C_BBB : C_BBS, 90, 15, line.style_dashed, 1, bname, true, true)
+                        if bknown < bar_index and (w.dir == 1 ? close < bbot : close > btop)
+                            f_endZone(bz, bar_index, true)
+                        else
+                            array.push(zones, bz)
+
+    // ---------------- 8. swings confirmed on this bar (3-candle fractal at bar_index - 1)
+    bool newPH = bar_index >= 2 and high[1] > high[2] and high[1] > high
+    bool newPL = bar_index >= 2 and low[1] < low[2] and low[1] < low
+    if newPH
+        int   hb = bar_index - 1
+        float hp = high[1]
+        shP := hp
+        shB := hb
+        lastSHp := hp
+        lastSHb := hb
+        bool mergedH = false
+        if not na(pHb) and hb - pHb <= eqMax and not na(atrP) and math.abs(hp - pHp) <= eqTol * atrP
+            float eqTop = math.max(hp, pHp)
+            bool cleanH = true
+            if hb - pHb > 1
+                for j = pHb + 1 to hb - 1
+                    if high[bar_index - j] > eqTop
+                        cleanH := false
+                        break
+            if cleanH
+                mergedH := true
+                if not na(eqhLevel) and eqhLast == pHb
+                    eqhLevel.price := math.max(eqhLevel.price, hp)
+                    eqhLevel.start := bar_index + 1
+                    eqhLevel.sess := sessIdx
+                    eqhLast := hb
+                    if not na(eqhLevel.ln)
+                        line.set_y1(eqhLevel.ln, eqhLevel.price)
+                        line.set_y2(eqhLevel.ln, eqhLevel.price)
+                else
+                    if array.size(levels) > 0
+                        for k = array.size(levels) - 1 to 0
+                            Level l = array.get(levels, k)
+                            if l.kind == "swing" and l.dir == 1 and l.left == pHb
+                                array.remove(levels, k)
+                                break
+                    eqhLevel := f_level("EQH", 1, eqTop, pHb, bar_index + 1, sessIdx, lifeSess, showLiq, C_EQL, line.style_dashed, 1, "EQH")
+                    array.push(levels, eqhLevel)
+                    eqhLast := hb
+        if not mergedH
+            array.push(levels, Level.new("swing", 1, hp, hb, bar_index + 1, sessIdx, lifeSess))
+        array.push(shBars, hb)
+        array.push(shPrices, hp)
+        if array.size(shBars) > 80
+            array.shift(shBars)
+            array.shift(shPrices)
+        // bearish breaker candidate: swing low between two highs
+        if not na(pHb)
+            int imD = na
+            float pmD = na
+            if array.size(slBars) > 0
+                for q = array.size(slBars) - 1 to 0
+                    int lbq = array.get(slBars, q)
+                    if lbq <= pHb
+                        break
+                    if lbq < hb
+                        float lpq = array.get(slPrices, q)
+                        if na(pmD) or lpq <= pmD
+                            pmD := lpq
+                            imD := lbq
+            if not na(imD)
+                // (a candidate older than the history buffer is skipped, never read)
+                bool cleanD = bar_index - imD <= 1500
+                if cleanD
+                    for j = imD + 1 to bar_index
+                        if close[bar_index - j] < pmD
+                            cleanD := false
+                            break
+                if cleanD
+                    array.push(watches, Watch.new(-1, pmD, imD, hb, hp > pHp, hb + blockMax))
+        pHp := hp
+        pHb := hb
+    if newPL
+        int   lb2 = bar_index - 1
+        float lp2 = low[1]
+        slP := lp2
+        slB := lb2
+        lastSLp := lp2
+        lastSLb := lb2
+        bool mergedL = false
+        if not na(pLb) and lb2 - pLb <= eqMax and not na(atrP) and math.abs(lp2 - pLp) <= eqTol * atrP
+            float eqBot = math.min(lp2, pLp)
+            bool cleanL = true
+            if lb2 - pLb > 1
+                for j = pLb + 1 to lb2 - 1
+                    if low[bar_index - j] < eqBot
+                        cleanL := false
+                        break
+            if cleanL
+                mergedL := true
+                if not na(eqlLevel) and eqlLast == pLb
+                    eqlLevel.price := math.min(eqlLevel.price, lp2)
+                    eqlLevel.start := bar_index + 1
+                    eqlLevel.sess := sessIdx
+                    eqlLast := lb2
+                    if not na(eqlLevel.ln)
+                        line.set_y1(eqlLevel.ln, eqlLevel.price)
+                        line.set_y2(eqlLevel.ln, eqlLevel.price)
+                else
+                    if array.size(levels) > 0
+                        for k = array.size(levels) - 1 to 0
+                            Level l = array.get(levels, k)
+                            if l.kind == "swing" and l.dir == -1 and l.left == pLb
+                                array.remove(levels, k)
+                                break
+                    eqlLevel := f_level("EQL", -1, eqBot, pLb, bar_index + 1, sessIdx, lifeSess, showLiq, C_EQL, line.style_dashed, 1, "EQL")
+                    array.push(levels, eqlLevel)
+                    eqlLast := lb2
+        if not mergedL
+            array.push(levels, Level.new("swing", -1, lp2, lb2, bar_index + 1, sessIdx, lifeSess))
+        array.push(slBars, lb2)
+        array.push(slPrices, lp2)
+        if array.size(slBars) > 80
+            array.shift(slBars)
+            array.shift(slPrices)
+        // bullish breaker candidate: swing high between two lows
+        if not na(pLb)
+            int imU = na
+            float pmU = na
+            if array.size(shBars) > 0
+                for q = array.size(shBars) - 1 to 0
+                    int hbq = array.get(shBars, q)
+                    if hbq <= pLb
+                        break
+                    if hbq < lb2
+                        float hpq = array.get(shPrices, q)
+                        if na(pmU) or hpq >= pmU
+                            pmU := hpq
+                            imU := hbq
+            if not na(imU)
+                bool cleanU = bar_index - imU <= 1500
+                if cleanU
+                    for j = imU + 1 to bar_index
+                        if close[bar_index - j] > pmU
+                            cleanU := false
+                            break
+                if cleanU
+                    array.push(watches, Watch.new(1, pmU, imU, lb2, lp2 < pLp, lb2 + blockMax))
+        pLp := lp2
+        pLb := lb2
+    if array.size(watches) > 60
+        array.shift(watches)
+
+    // ---------------- 9. major swings (7-candle fractal at bar_index - majorN): flags, rejection blocks
+    if bar_index >= 2 * majorN
+        float mh = high[majorN]
+        float ml = low[majorN]
+        bool isMajH = true
+        bool isMajL = true
+        for q = 0 to 2 * majorN
+            if q != majorN
+                if high[q] >= mh
+                    isMajH := false
+                if low[q] <= ml
+                    isMajL := false
+        int mb = bar_index - majorN
+        if isMajH or isMajL
+            if array.size(levels) > 0
+                for k = 0 to array.size(levels) - 1
+                    Level l = array.get(levels, k)
+                    if l.kind == "swing" and l.left == mb and ((l.dir == 1 and isMajH) or (l.dir == -1 and isMajL))
+                        l.major := true
+        float mAtr = atrP[majorN]
+        float mRng = high[majorN] - low[majorN]
+        if showRb and not na(mAtr) and mRng > 0
+            if isMajH
+                float wk = high[majorN] - math.max(open[majorN], close[majorN])
+                if wk >= rbWick * mRng and wk >= rbWickAtr * mAtr
+                    array.push(zones, f_zone("rb", -1, high[majorN], math.max(open[majorN], close[majorN]), (high[majorN] + math.max(open[majorN], close[majorN])) / 2, mb, bar_index, sessIdx, C_RB, 90, 25, line.style_dotted, 1, "-RB", false, true))
+            if isMajL
+                float wk = math.min(open[majorN], close[majorN]) - low[majorN]
+                if wk >= rbWick * mRng and wk >= rbWickAtr * mAtr
+                    array.push(zones, f_zone("rb", 1, math.min(open[majorN], close[majorN]), low[majorN], (low[majorN] + math.min(open[majorN], close[majorN])) / 2, mb, bar_index, sessIdx, C_RB, 90, 25, line.style_dotted, 1, "+RB", false, true))
+
+    // ---------------- 10. Obsidian (TI strategy 1): key-level sweep in the morning killzone ->
+    //                     displacement + close beyond the internal swing + FVG -> entry at the FVG CE
+    if array.size(obsNew) > 0
+        for q = 0 to array.size(obsNew) - 1
+            int od = array.get(obsNew, q)
+            float olvl = od == 1 ? lastSHp : lastSLp
+            int   olb = od == 1 ? lastSHb : lastSLb
+            if not na(olvl) and olb < bar_index
+                array.push(obsW, Obs.new(od, bar_index, olvl))
+        array.clear(obsNew)
+    if array.size(obsW) > 0
+        for k = array.size(obsW) - 1 to 0
+            Obs o = array.get(obsW, k)
+            if bar_index <= o.j
+                continue
+            if na(o.brk)
+                if bar_index - o.j > sweepWin
+                    array.remove(obsW, k)
+                    continue
+                if o.dir == 1 ? close > o.lvl : close < o.lvl
+                    o.brk := bar_index
+            if not na(o.brk)
+                bool hasDisp = false
+                for j = o.j + 1 to o.brk
+                    int offd = bar_index - j
+                    if (o.dir == 1 ? dispUp[offd] : dispDn[offd]) and wickR[offd] <= obsWick
+                        hasDisp := true
+                        break
+                int lastBrk = o.dir == 1 ? lastObsUp : lastObsDn
+                if not hasDisp or (not na(lastBrk) and lastBrk == o.brk)
+                    array.remove(obsW, k)
+                    continue
+                int fi = na
+                if array.size(fvgHist) > 0
+                    for q = 0 to array.size(fvgHist) - 1
+                        FvgRec f = array.get(fvgHist, q)
+                        if f.dir == o.dir and f.mid > o.j and f.mid <= o.brk + 1
+                            int offm = bar_index - f.mid
+                            bool midDisp = (o.dir == 1 ? dispUp[offm] : dispDn[offm]) and wickR[offm] <= obsWick
+                            if na(fi) or midDisp
+                                fi := q
+                            if midDisp
+                                break
+                if not na(fi)
+                    FvgRec f = array.get(fvgHist, fi)
+                    float entry = (f.top + f.bottom) / 2
+                    float ext = o.dir == 1 ? low[bar_index - o.j] : high[bar_index - o.j]
+                    for j = o.j to o.brk
+                        ext := o.dir == 1 ? math.min(ext, low[bar_index - j]) : math.max(ext, high[bar_index - j])
+                    float risk = o.dir == 1 ? entry - ext : ext - entry
+                    array.remove(obsW, k)
+                    if risk > 0
+                        if o.dir == 1
+                            lastObsUp := o.brk
+                        else
+                            lastObsDn := o.brk
+                        float tp1 = entry + o.dir * 2 * risk
+                        float tp2 = o.dir == 1 ? todayPdh : todayPdl
+                        if not na(tp2) and (o.dir == 1 ? tp2 <= tp1 : tp2 >= tp1)
+                            tp2 := na
+                        int sk = math.max(o.brk, f.known)
+                        string arrow = o.dir == 1 ? "▲" : "▼"
+                        line lE = line.new(sk, entry, bar_index, entry, extend = extend.right, color = C_ENTRY, width = 2)
+                        line lS = line.new(sk, ext, bar_index, ext, extend = extend.right, color = C_STOP, style = line.style_dashed, width = 2)
+                        line l1 = line.new(sk, tp1, bar_index, tp1, extend = extend.right, color = C_TP, style = line.style_dashed, width = 2)
+                        line l2 = na(tp2) ? na : line.new(sk, tp2, bar_index, tp2, extend = extend.right, color = C_TP, style = line.style_dashed, width = 2)
+                        label slb = label.new(sk, o.dir == 1 ? low[bar_index - sk] : high[bar_index - sk], "Obsidian " + arrow, style = o.dir == 1 ? label.style_label_up : label.style_label_down, color = C_ENTRY, textcolor = color.white, size = size.tiny)
+                        f_note(sk, entry, "entry (FVG CE) " + str.tostring(entry, format.mintick), C_ENTRY)
+                        f_note(sk, ext, "stop", C_STOP)
+                        f_note(sk, tp1, "TP1 2R", C_TP)
+                        array.push(setups, Setup.new(o.dir, entry, ext, tp1, ext, sk, na, lE, lS, l1, l2, slb))
+                        alert(syminfo.ticker + " Obsidian " + arrow + " entry " + str.tostring(entry, format.mintick) + " stop " + str.tostring(ext, format.mintick), alert.freq_once_per_bar_close)
+                else if bar_index >= o.brk + 2
+                    array.remove(obsW, k)
+    // setup outcomes: invalidated / missed before the fill, then stop first, then TP1
+    if array.size(setups) > 0
+        for k = array.size(setups) - 1 to 0
+            Setup s = array.get(setups, k)
+            if bar_index > s.known
+                string status = ""
+                if na(s.filled)
+                    if s.dir == 1 ? close < s.extreme : close > s.extreme
+                        status := "invalidated"
+                    else if s.dir == 1 ? high >= s.tp1 : low <= s.tp1
+                        status := "missed"
+                    else if s.dir == 1 ? low <= s.entry : high >= s.entry
+                        s.filled := bar_index
+                if not na(s.filled) and status == ""
+                    if s.dir == 1 ? low <= s.stop : high >= s.stop
+                        status := "stopped"
+                    else if s.dir == 1 ? high >= s.tp1 : low <= s.tp1
+                        status := "TP1 hit"
+                if status != ""
+                    for ln in array.from(s.lE, s.lS, s.lT1, s.lT2)
+                        if not na(ln)
+                            line.set_x2(ln, bar_index)
+                            line.set_extend(ln, extend.none)
+                    label.set_text(s.lb, "Obsidian " + (s.dir == 1 ? "▲" : "▼") + " · " + status)
+                    array.remove(setups, k)
+
+    // ---------------- 11. volume imbalance (body gap between consecutive candles of a session)
+    if showVi and bar_index >= 1 and not newSess and not na(atrP)
+        float vb1 = math.min(open[1], close[1])
+        float vt1 = math.max(open[1], close[1])
+        float vb2 = math.min(open, close)
+        float vt2 = math.max(open, close)
+        bool viUp = close > open and vb2 > vt1
+        bool viDn = close < open and vt2 < vb1
+        if viUp or viDn
+            float vtop = viUp ? vb2 : vb1
+            float vbot = viUp ? vt1 : vt2
+            if vtop - vbot >= viMinAtr * atrP
+                array.push(zones, f_zone("vi", viUp ? 1 : -1, vtop, vbot, (vtop + vbot) / 2, bar_index - 1, bar_index, sessIdx, C_VI, 90, 40, line.style_solid, 1, "VI", false, true))
+
+    // ---------------- 12. Power of 3 on the opening range (TI)
+    if showPo3 and lowTf
+        if po3Stage == 1
+            if low < orL
+                po3Bull := true
+                po3Stage := 2
+                po3ManBar := bar_index
+                f_tag(bar_index, low, "PO3 manipulation (Judas)", C_PO3, true)
+            else if high > orH
+                po3Bull := false
+                po3Stage := 2
+                po3ManBar := bar_index
+                f_tag(bar_index, high, "PO3 manipulation (Judas)", C_PO3, false)
+        else if po3Stage == 2 and bar_index > po3ManBar
+            if po3Bull ? close > orL : close < orH
+                f_tag(bar_index, po3Bull ? low : high, po3Bull ? "PO3 distribution ▲" : "PO3 distribution ▼", C_PO3, po3Bull)
+                po3Stage := 3
+
+    // ---------------- 13. CISD blocks (Market Maker entry model)
+    if close < open
+        dnMaxOpen := dnLen == 0 ? open : math.max(dnMaxOpen, open)
+        if dnLen == 0
+            dnStartT := time
+        dnLen += 1
+    else
+        if dnLen >= 2
+            bullBlockTop := dnMaxOpen
+            bullBlockT := dnStartT
+            bullCisdArm := true
+        dnLen := 0
+    if close > open
+        upMinOpen := upLen == 0 ? open : math.min(upMinOpen, open)
+        if upLen == 0
+            upStartT := time
+        upLen += 1
+    else
+        if upLen >= 2
+            bearBlockBot := upMinOpen
+            bearBlockT := upStartT
+            bearCisdArm := true
+        upLen := 0
+    bool cisdBull = bullCisdArm and close > open and close > bullBlockTop
+    if cisdBull
+        bullCisdArm := false
+    bool cisdBear = bearCisdArm and close < open and close < bearBlockBot
+    if cisdBear
+        bearCisdArm := false
+
+    // ---------------- 14. HTF key levels (closed HTF bars), premium / discount range, MM POIs
+    if htfNew
+        htfBars += 1
+        if not na(hPH)
+            lastHtfHigh := hPH
+            lastHtfHighT := hPivT
+            pdHi := hPH
+            pdHiT := hPivT
+            if showHtf
+                line hl = line.new(hPivT, hPH, time, hPH, xloc = xloc.bar_time, extend = extend.right, color = C_HTF, width = 2, style = line.style_dashed)
+                label.new(hPivT, hPH, "HTF " + htfName + " high (ERL)", xloc = xloc.bar_time, style = label.style_none, textcolor = C_HTF, size = size.tiny)
+                array.push(htfLvls, Level.new("htf", 1, hPH, 0, bar_index, sessIdx, lifeSess, false, hl))
+            if showMm
+                array.push(pois, Poi.new(hPH, hPH, false, false, htfBars))
+        if not na(hPL)
+            lastHtfLow := hPL
+            lastHtfLowT := hPivT
+            pdLo := hPL
+            pdLoT := hPivT
+            if showHtf
+                line ll = line.new(hPivT, hPL, time, hPL, xloc = xloc.bar_time, extend = extend.right, color = C_HTF, width = 2, style = line.style_dashed)
+                label.new(hPivT, hPL, "HTF " + htfName + " low (ERL)", xloc = xloc.bar_time, style = label.style_none, textcolor = C_HTF, size = size.tiny)
+                array.push(htfLvls, Level.new("htf", -1, hPL, 0, bar_index, sessIdx, lifeSess, false, ll))
+            if showMm
+                array.push(pois, Poi.new(hPL, hPL, true, false, htfBars))
+        if hBullF
+            if showHtf
+                box hb1 = box.new(hT3, hL1, time, hH3, xloc = xloc.bar_time, extend = extend.right, border_color = color.new(C_HTF, 30), bgcolor = color.new(C_HTF, 90), text = "HTF " + htfName + " BISI", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_left, text_valign = text.align_top)
+                array.push(htfZones, Zone.new("htff", 1, hL1, hH3, (hL1 + hH3) / 2, bar_index, sessIdx, hb1))
+            if showMm
+                array.push(pois, Poi.new(hL1, hH3, true, true, htfBars))
+        if hBearF
+            if showHtf
+                box hb2 = box.new(hT3, hL3, time, hH1, xloc = xloc.bar_time, extend = extend.right, border_color = color.new(C_HTF, 30), bgcolor = color.new(C_HTF, 90), text = "HTF " + htfName + " SIBI", text_size = size.tiny, text_color = chart.fg_color, text_halign = text.align_left, text_valign = text.align_top)
+                array.push(htfZones, Zone.new("htff", -1, hL3, hH1, (hL3 + hH1) / 2, bar_index, sessIdx, hb2))
+            if showMm
+                array.push(pois, Poi.new(hH1, hL3, false, true, htfBars))
+    // HTF swing lines end on the first tap
+    if array.size(htfLvls) > 0
+        for k = array.size(htfLvls) - 1 to 0
+            Level l = array.get(htfLvls, k)
+            if bar_index > l.start and (l.dir == 1 ? high >= l.price : low <= l.price)
+                if showSpent
+                    line.set_x2(l.ln, time)
+                    line.set_extend(l.ln, extend.none)
+                else
+                    line.delete(l.ln)
+                array.remove(htfLvls, k)
+    // premium / discount: keep the range wide enough to hold price
+    if not na(pdHi)
+        pdHi := math.max(pdHi, high)
+    if not na(pdLo)
+        pdLo := math.min(pdLo, low)
+
+    // ---------------- 15. Market maker models (ict-smc-algo state machine)
+    if showMm
+        bool  bTap = false
+        float bTapLvl = na
+        float bTapFloor = na
+        bool  sTap = false
+        float sTapLvl = na
+        float sTapFloor = na
+        if array.size(pois) > 0
+            for k = array.size(pois) - 1 to 0
+                Poi p = array.get(pois, k)
+                bool remove = false
+                if p.fresh and (p.bull ? low <= p.level : high >= p.level)
+                    p.fresh := false
+                    if htfBars - p.born <= poiLook
+                        if p.bull and (not bTap or p.level > bTapLvl)
+                            bTap := true
+                            bTapLvl := p.level
+                            bTapFloor := p.floor
+                        if not p.bull and (not sTap or p.level < sTapLvl)
+                            sTap := true
+                            sTapLvl := p.level
+                            sTapFloor := p.floor
+                    if not p.isFvg
+                        remove := true
+                if p.isFvg and htfNew and (p.bull ? hC1 < p.floor : hC1 > p.floor)
+                    remove := true
+                if not remove and htfBars - p.born > poiLook
+                    remove := true
+                if remove
+                    array.remove(pois, k)
+        bool ifvgB = not na(invUpT) and not na(mmB.eligibleTime) and invUpT >= mmB.eligibleTime
+        bool cisdB = cisdBull and not na(mmB.eligibleTime) and bullBlockT >= mmB.eligibleTime
+        bool mssB  = mssUpNow and not na(mmB.tapBar) and not na(mssUpSweep) and mssUpSweep >= mmB.tapBar
+        f_mmStep(mmB, bTap, bTapFloor, ifvgB, cisdB, mssB, lastHtfHigh, lastHtfHighT, htfBars, htfNew, hC1, newPL ? low[1] : na, bar_index - 1)
+        bool ifvgS = not na(invDnT) and not na(mmS.eligibleTime) and invDnT >= mmS.eligibleTime
+        bool cisdS = cisdBear and not na(mmS.eligibleTime) and bearBlockT >= mmS.eligibleTime
+        bool mssS  = mssDnNow and not na(mmS.tapBar) and not na(mssDnSweep) and mssDnSweep >= mmS.tapBar
+        f_mmStep(mmS, sTap, sTapFloor, ifvgS, cisdS, mssS, lastHtfLow, lastHtfLowT, htfBars, htfNew, hC1, newPH ? high[1] : na, bar_index - 1)
+
+// ============================================================ last bar: nearest liquidity, premium / discount
+if barstate.islast
+    if array.size(nearLn) > 0
+        for ln in nearLn
+            line.delete(ln)
+        array.clear(nearLn)
+    if array.size(nearLb) > 0
+        for lb in nearLb
+            label.delete(lb)
+        array.clear(nearLb)
+    if showLiq and liqEach > 0 and array.size(levels) > 0
+        // nearest resting swing levels above (BSL) and below (SSL) the last close
+        float above = -1e20
+        float below = 1e20
+        for r = 1 to liqEach
+            int ia = na
+            int ib = na
+            for k = 0 to array.size(levels) - 1
+                Level l = array.get(levels, k)
+                if l.kind == "swing"
+                    if l.price >= close and l.price > above and (na(ia) or l.price < array.get(levels, ia).price)
+                        ia := k
+                    if l.price < close and l.price < below and (na(ib) or l.price > array.get(levels, ib).price)
+                        ib := k
+            if not na(ia)
+                Level la = array.get(levels, ia)
+                above := la.price
+                array.push(nearLn, line.new(la.left, la.price, bar_index, la.price, extend = extend.right, color = C_LIQ, style = line.style_dashed))
+                array.push(nearLb, label.new(bar_index + 3, la.price, "BSL", style = label.style_none, textcolor = C_LIQ, size = size.tiny))
+            if not na(ib)
+                Level lb_ = array.get(levels, ib)
+                below := lb_.price
+                array.push(nearLn, line.new(lb_.left, lb_.price, bar_index, lb_.price, extend = extend.right, color = C_LIQ, style = line.style_dashed))
+                array.push(nearLb, label.new(bar_index + 3, lb_.price, "SSL", style = label.style_none, textcolor = C_LIQ, size = size.tiny))
+    box.delete(pdPrem)
+    box.delete(pdDisc)
+    line.delete(pdEq)
+    if showPd and not na(pdHi) and not na(pdLo) and pdHi > pdLo
+        int   pdT = math.min(pdHiT, pdLoT)
+        float eqp = (pdHi + pdLo) / 2
+        pdPrem := box.new(pdT, pdHi, time, eqp, xloc = xloc.bar_time, extend = extend.right, border_color = color.new(C_PREM, 100), bgcolor = color.new(C_PREM, 95), text = "Premium", text_size = size.tiny, text_color = C_PREM, text_halign = text.align_left, text_valign = text.align_top)
+        pdDisc := box.new(pdT, eqp, time, pdLo, xloc = xloc.bar_time, extend = extend.right, border_color = color.new(C_DISC, 100), bgcolor = color.new(C_DISC, 95), text = "Discount", text_size = size.tiny, text_color = C_DISC, text_halign = text.align_left, text_valign = text.align_bottom)
+        pdEq := line.new(pdT, eqp, time, eqp, xloc = xloc.bar_time, extend = extend.right, color = C_EQ, style = line.style_dashed)
